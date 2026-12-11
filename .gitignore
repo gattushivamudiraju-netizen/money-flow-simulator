@@ -1,0 +1,24 @@
+# secrets
+.env
+.streamlit/secrets.toml
+
+# python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# local data dumps
+data/
+*.csv
+
+# alert memory
+alerts_state.json
+test_telegram.log
