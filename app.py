@@ -24,9 +24,9 @@ from mfs.simulation import BacktestConfig, backtest_order_blocks, equity_curve, 
 from mfs.trade_plan import STATUS_ICON, add_plans
 from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
 from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
-from mfs.river import money_river_html, river_items
+from mfs.river import money_river_html, river_frames, river_items
 from mfs.visuals import sector_race_frames, sector_race_html, ticker_html, ticker_items
-from mfs.calls import (ENTRY_STATES, can_reach, day_range, entry_state, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
+from mfs.calls import (ENTRY_STATES, can_reach, compare_targets, day_range, entry_state, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
                        backtest_calls, backtest_stats, build_calls, scorecard)
 from mfs.news import NewsFeed, age_text
 
@@ -422,13 +422,17 @@ def live_page() -> None:
         outs, ins = river_items(sec, "sector", top=10, recent=recent_sec)
     else:
         outs, ins = river_items(tbl, "symbol", top=8, recent=recent_sym)
-    note = f"⏸ Market closed · showing {last_ts:%a %d %b} · flows live 9:15–15:30"
-    show_html(money_river_html(outs, ins, net, height=440, live=live, paused_note=note), height=450)
+    note = f"⏸ Market closed · showing {last_ts:%a %d %b} · press ▶ Replay the day above"
+    frames = [] if live else river_frames(inds, sector_of if river_of == "Sectors" else None,
+                                          top=10 if river_of == "Sectors" else 8)
+    show_html(money_river_html(outs, ins, net, height=440, live=live, paused_note=note, frames=frames),
+              height=450 if live or len(frames) < 2 else 495)
     st.caption("Stream width = money moved today. " +
                ("Drop speed = how fast money moved in the last 30 minutes: fast drops mean the flow is still "
                 "going, a trickle means it has stopped. Hover a stream for details." if live else
-                "The river flows live during market hours (9:15–15:30), with drop speed showing the last "
-                "30 minutes. Now it shows the last session as a still picture."))
+                "The river flows live during market hours (9:15–15:30). The market is closed now: press "
+                "▶ Replay the day to watch the last session play from the open to the close, with streams "
+                "growing as the money moved and drop speed showing each moment's last 30 minutes."))
 
     # ---- heatmap
     st.subheader("🗺️ Money-flow heatmap")
@@ -500,7 +504,7 @@ def live_page() -> None:
     dist_df = rank(dist_all[able.loc[dist_all.index]], "SELL")
     small = len(acc_all) + len(dist_all) - len(acc_df) - len(dist_df)
     hidden = len(tbl) - len(acc_all) - len(dist_all)
-    st.subheader("👀 Stocks worth watching")
+    st.subheader("👀 Best 5 stocks worth watching")
     st.caption(f"Only stocks with a clear money-flow score: above +30 = accumulation (big money buying), below −30 "
                f"= distribution (big money selling). {hidden} neutral stock{'s' if hidden != 1 else ''} hidden"
                + (f", and {small} that usually move less than ₹{2 * _tp.MIN_TARGET_RS:,.0f} a day (too small for "
@@ -508,12 +512,13 @@ def live_page() -> None:
                "✅ = the latest BUY/SELL signal points the same way; those show the trade plan (entry, stop-loss, "
                "targets, current price) and whether you can still enter. Ready-to-enter stocks are listed first.")
     a, b = st.columns(2)
+    top_n = 5
     with a:
-        st.markdown(f'<div class="fl-head in">🟢 Accumulation ({len(acc_df)}) · buying</div>' +
-                    watch_list(acc_df, True), unsafe_allow_html=True)
+        st.markdown(f'<div class="fl-head in">🟢 Accumulation · best {min(top_n, len(acc_df))} of {len(acc_df)}</div>' +
+                    watch_list(acc_df.head(top_n), True), unsafe_allow_html=True)
     with b:
-        st.markdown(f'<div class="fl-head out">🔴 Distribution ({len(dist_df)}) · selling</div>' +
-                    watch_list(dist_df, False), unsafe_allow_html=True)
+        st.markdown(f'<div class="fl-head out">🔴 Distribution · best {min(top_n, len(dist_df))} of {len(dist_df)}</div>' +
+                    watch_list(dist_df.head(top_n), False), unsafe_allow_html=True)
 
     # ---- today's signals
     st.subheader(f"🔔 Signals today ({nb + ns})")
@@ -850,8 +855,8 @@ def calls_page() -> None:
     for sym_, df_ in data.items():
         ind_ = add_indicators(df_, spike_mult=spike)
         blocks_ = obs_for(ind_)
-        analysed[sym_] = {"ind": ind_, "blocks": blocks_,
-                          "signals": add_plans(ind_, generate_signals(ind_, blocks_, sig_cfg), blocks_)}
+        raw_ = generate_signals(ind_, blocks_, sig_cfg)
+        analysed[sym_] = {"ind": ind_, "blocks": blocks_, "raw": raw_, "signals": add_plans(ind_, raw_, blocks_)}
     news, news_err = {}, ""
     if show_news:
         with_sigs = tuple(sorted(s_ for s_, d_ in analysed.items() if not d_["signals"].empty))
@@ -1116,6 +1121,65 @@ def calls_today(analysed, data, calls, news, news_err, show_news, now) -> None:
                "1R = the amount risked. Personal simulation only, not investment advice.")
 
 
+def target_comparison(analysed, max_px, strong_only, side) -> None:
+    """Same signals, different minimum targets: which one worked best?"""
+    cur = float(_tp.MIN_TARGET_RS)
+    targets = sorted({0.0, 3.0, 5.0, 10.0, cur})
+    with st.spinner("Comparing targets…"):
+        cmp_ = compare_targets(analysed, targets, max_price=max_px, strong_only=strong_only,
+                               side=None if side == "All" else side)
+    if cmp_.empty:
+        return
+    e = htmllib.escape
+    # (label, column, format, which is better: "high" / "low" / None)
+    spec = [("Calls", "calls", lambda v: f"{v:.0f}", None),
+            ("Win rate", "win_rate", lambda v: "—" if pd.isna(v) else f"{v:.0f}%", "high"),
+            ("Total", "total_r", lambda v: f"{v:+.1f}R", "high"),
+            ("Average per call", "avg_r", lambda v: "—" if pd.isna(v) else f"{v:+.2f}R", "high"),
+            ("₹ per share (all calls)", "rupees", lambda v: f"{'+' if v >= 0 else '−'}₹{abs(v):,.0f}", "high"),
+            ("Biggest drop", "max_dd_r", lambda v: f"{v:.1f}R", "low"),
+            ("Worst day", "worst_day", lambda v: "—" if pd.isna(v) else f"{v:+.1f}R", "high")]
+    valid = cmp_[cmp_["calls"] > 0]
+    head = "".join(
+        f'<th class="{"cur" if t == cur else ""}">{"Plain 1R/2R<br><small>all stocks</small>" if t == 0 else f"₹{t:g} min<br><small>moves ≥ ₹{2 * t:g}/day</small>"}'
+        f'{"<br><span class=tag>your setting</span>" if t == cur else ""}</th>' for t in cmp_["target"])
+    body = ""
+    for label, col, fmt, better in spec:
+        best = None
+        if better and len(valid) > 1 and valid[col].notna().any():
+            best = valid[col].max() if better == "high" else valid[col].min()
+        cells = ""
+        for _, r in cmp_.iterrows():
+            v = r[col]
+            cls = ["cur"] if r["target"] == cur else []
+            if best is not None and r["calls"] > 0 and pd.notna(v) and v == best:
+                cls.append("best")
+            cells += f'<td class="{" ".join(cls)}">{e(fmt(v))}</td>'
+        body += f"<tr><th>{e(label)}</th>{cells}</tr>"
+    st.markdown("""<style>
+.cmp{width:100%;border-collapse:separate;border-spacing:0;margin:6px 0 4px;font-size:.92rem}
+.cmp th,.cmp td{padding:9px 10px;text-align:center;border-bottom:1px solid rgba(255,255,255,.07)}
+.cmp tr th:first-child{text-align:left;font-weight:600;opacity:.85}
+.cmp thead th{font-weight:800;vertical-align:bottom}
+.cmp small{opacity:.6;font-weight:500}
+.cmp .cur{background:rgba(66,165,245,.09)}
+.cmp td.best{color:#4dd0c4;font-weight:800}
+.cmp .tag{display:inline-block;margin-top:4px;font-size:.68rem;padding:1px 7px;border-radius:6px;
+  background:rgba(66,165,245,.25);color:#9fd0ff}
+.cmpwrap{overflow-x:auto;border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:4px 6px}
+</style>""" + f'<div class="cmpwrap"><table class="cmp"><thead><tr><th></th>{head}</tr></thead>'
+                f"<tbody>{body}</tbody></table></div>", unsafe_allow_html=True)
+    if len(valid):
+        pick = valid.sort_values(["avg_r", "win_rate"], ascending=False).iloc[0]
+        tip = (f"Best average per call here: **₹{pick['target']:g} minimum target**"
+               if pick["target"] > 0 else "Best average per call here: **plain 1R/2R**")
+        same = " (that's your current setting)" if pick["target"] == cur else \
+            " · change **🎯 Minimum target T1 (₹)** in the sidebar to use it"
+        st.caption(f"🎯 {tip}{same}. Green = best in each row. ₹ per share = total profit if you traded 1 share "
+                   "on every call. Brokerage, taxes and slippage are not included, and a few sessions are a "
+                   "small test: check with **1mo** history before trusting a setting.")
+
+
 def backtest_tab(analysed, data, max_px, strong_only, side) -> None:
     sessions = len({t.date() for d in analysed.values() for t in d["ind"].index})
     st.markdown(f"#### How these calls did over the last **{sessions} sessions**")
@@ -1130,6 +1194,7 @@ def backtest_tab(analysed, data, max_px, strong_only, side) -> None:
         return
     stats = backtest_stats(bt)
     days = backtest_by_day(bt)
+    target_comparison(analysed, max_px, strong_only, side)
     m = st.columns(3) + st.columns(3)
     m[0].metric("Total", f"{stats['total_r']:+.1f} R")
     m[1].metric("Win rate", "—" if stats["win_rate"] is None else f"{stats['win_rate']:.0f}%")

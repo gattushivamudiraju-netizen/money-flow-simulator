@@ -104,3 +104,20 @@ def test_only_stocks_that_can_reach_the_target():
     c = build_calls(data, min_target=5)
     assert list(c["symbol"]) == ["MOVER"] and c["day_range"].iloc[0] == 12.5
     assert set(build_calls(data, min_target=0)["symbol"]) == {"MOVER", "SMALL"}
+
+
+def test_rupees_per_share_and_compare_targets():
+    from mfs.calls import compare_targets, rupees_per_share
+    bt = pd.DataFrame({"side": ["BUY", "SELL", "BUY"], "entry": [100.0, 50.0, 10.0],
+                       "exit_price": [105.0, 47.0, None]})
+    assert rupees_per_share(bt) == 8.0                     # +5 on the buy, +3 on the sell, open one ignored
+    idx = pd.date_range("2026-12-11 09:15", periods=40, freq="5min", tz=IST)
+    close = [100 + i * 0.5 for i in range(40)]              # steady rise: ₹20 range, the BUY reaches its targets
+    ind = pd.DataFrame({"open": close, "high": [c + 0.3 for c in close], "low": [c - 0.3 for c in close],
+                        "close": close, "volume": 1000}, index=idx)
+    raw = pd.DataFrame([{"time": idx[10], "idx": 10, "side": "BUY", "strength": "Strong", "price": close[10],
+                         "reasons": "x"}])
+    cmp_ = compare_targets({"A": {"ind": ind, "blocks": [], "raw": raw}}, [0, 5, 50], max_price=None)
+    assert list(cmp_["target"]) == [0.0, 5.0, 50.0]
+    assert list(cmp_["calls"]) == [1, 1, 0]                 # a ₹50 target is too big for a ₹20-a-day stock
+    assert cmp_.loc[1, "rupees"] == 10.0                    # ₹5 min -> T2 at +₹10, hit

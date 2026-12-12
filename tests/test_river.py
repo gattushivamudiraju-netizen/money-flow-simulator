@@ -31,3 +31,20 @@ def test_river_live_and_paused():
     live = money_river_html([["IT", 1.0, 1.0]], [], 1.0, live=True)
     shut = money_river_html([["IT", 1.0, 1.0]], [], 1.0, live=False, paused_note="Market closed")
     assert '"live": true' in live and '"live": false' in shut and '"note": "Market closed"' in shut
+
+
+def test_river_frames_for_replay():
+    from mfs.river import river_frames
+    IST = "Asia/Kolkata"
+    idx = pd.date_range("2026-12-11 09:15", periods=8, freq="5min", tz=IST)
+    a = pd.DataFrame({"money_flow": [1e7] * 8}, index=idx)            # +1 Cr every bar
+    b = pd.DataFrame({"money_flow": [-2e7] * 4 + [3e7] * 4}, index=idx)  # sold first, bought later
+    fr = river_frames({"A": a, "B": b})
+    assert [f["t"] for f in fr][:2] == ["09:15", "09:20"] and len(fr) == 8
+    assert fr[0]["outs"] == [["B", 2.0, 2.0]] and fr[0]["ins"] == [["A", 1.0, 1.0]]
+    assert fr[-1]["ins"][0] == ["A", 8.0, 6.0] and fr[-1]["ins"][1][0] == "B"     # B crossed to the inflow side
+    assert fr[-1]["net"] == 12.0
+    grouped = river_frames({"A": a, "B": b}, label_of=lambda s: "Banks")
+    assert grouped[-1]["ins"] == [["Banks", 12.0, 14.0]]        # last 30 min: A +6, B -4 +12
+    page = money_river_html([], [], 0, live=False, frames=fr)
+    assert '"frames": [{"t": "09:15"' in page and money_river_html([], [], 0, live=True, frames=fr).count('"frames": []') == 1

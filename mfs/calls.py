@@ -227,3 +227,36 @@ def sparkline(values) -> str:
     if hi == lo:
         return bars[3] * len(vals)
     return "".join(bars[int((v - lo) / (hi - lo) * (len(bars) - 1))] for v in vals)
+
+
+def rupees_per_share(bt: pd.DataFrame) -> float:
+    """Total profit or loss in ₹ if you traded 1 share on every closed call."""
+    if bt is None or bt.empty:
+        return 0.0
+    done = bt.dropna(subset=["exit_price"])
+    if done.empty:
+        return 0.0
+    sign = done["side"].map({"BUY": 1, "SELL": -1}).fillna(0)
+    return float(((done["exit_price"].astype(float) - done["entry"].astype(float)) * sign).sum())
+
+
+def compare_targets(analysed: dict[str, dict], targets, max_price: float | None = 1000.0,
+                    strong_only: bool = True, side: str | None = None) -> pd.DataFrame:
+    """Backtest the same signals with different minimum targets (₹) and line the results up.
+
+    analysed[symbol] needs "ind", "blocks" and "raw" (signals before plans). Target 0 means plain
+    1R / 2R targets on every stock; any other value also drops stocks that can't usually move 2x it.
+    """
+    rows = []
+    for t in targets:
+        replanned = {s: {**d, "signals": trade_plan.add_plans(d["ind"], d["raw"], d.get("blocks"), min_target=t)}
+                     for s, d in analysed.items() if d.get("raw") is not None}
+        bt = backtest_calls(replanned, max_price=max_price, strong_only=strong_only, min_target=t)
+        if side in ("BUY", "SELL") and not bt.empty:
+            bt = bt[bt["side"] == side]
+        stt = backtest_stats(bt)
+        rows.append({"target": float(t), "calls": stt["calls"], "win_rate": stt["win_rate"],
+                     "total_r": stt["total_r"], "avg_r": stt["avg_r"], "max_dd_r": stt["max_dd_r"],
+                     "worst_day": stt["worst_day"][1] if stt["worst_day"] else None,
+                     "rupees": round(rupees_per_share(bt), 2)})
+    return pd.DataFrame(rows)
