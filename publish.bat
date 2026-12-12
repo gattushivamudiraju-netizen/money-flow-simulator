@@ -29,6 +29,8 @@ git commit -m "Update Money Flow Simulator"
 git branch -M main
 git remote remove origin 2>nul
 git remote add origin https://github.com/%GHUSER%/money-flow-simulator.git
+rem bring in any changes made on github.com first (e.g. edits in the browser)
+git pull --rebase origin main 2>nul
 echo.
 echo Uploading... a GitHub sign-in window may open the first time.
 git push -u origin main

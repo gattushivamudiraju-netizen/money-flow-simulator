@@ -2,7 +2,7 @@
 
 A local dashboard that tracks **where big money appears to be flowing** in Indian large-cap stocks (NSE). It also detects **order blocks** and lets you **replay and backtest** them bar by bar.
 
-Data comes from Yahoo Finance for now (free, no key, quotes may be delayed). The data layer can be swapped for a broker API later.
+Data comes from Yahoo Finance (free, no key, quotes may be delayed), or from Upstox automatically once you add an Upstox Analytics Token.
 
 > For learning and research only. Nothing here is investment advice.
 
@@ -92,13 +92,18 @@ Run the tests with `pytest -q`.
 - NSE quotes on Yahoo may be delayed, and the latest bar may be incomplete.
 - Yahoo has no market depth (order book), so order-book imbalance needs a broker feed.
 
-## Switching to your broker API later
+## Using Upstox data (recommended once your account is active)
 
-1. Put your keys in `.env` (copied from `.env.example`). `.env` is git-ignored.
-2. Implement `get_bars()` in `mfs/providers/broker.py` with your broker's SDK, returning data through `normalize()`.
-3. Set `DATA_PROVIDER=broker` in `.env` and restart.
+The project switches from Yahoo to **Upstox** automatically when an Upstox **Analytics Token** is set. Yahoo stays as a backup for any stock Upstox doesn't return.
 
-Next steps after that: a live tick stream, bid/ask depth imbalance, and F&O open-interest changes.
+- The Analytics Token is free, read-only (it **cannot place orders**) and valid for 1 year.
+- Generate it at account.upstox.com/developer/apps → **Analytics** tab. Only one token is active per account; generating a new one revokes the old one.
+- **On your computer:** add `UPSTOX_ANALYTICS_TOKEN=<token>` to `.env`, then restart `run.bat`. The caption at the top of the dashboard then shows the data source as "Upstox".
+- **For the Telegram alerts (GitHub):** add a repository secret `UPSTOX_ANALYTICS_TOKEN`. The workflow file must contain the line `UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}` (it is in `alerts-workflow.yml`).
+- **On Streamlit Community Cloud:** add `UPSTOX_ANALYTICS_TOKEN = "<token>"` under the app's Settings → Secrets.
+- `DATA_PROVIDER=yahoo-only` in `.env` forces Yahoo.
+
+Upstox allows its market data for **your own private use only**, so keep any online copy of the dashboard private.
 
 ## Editing the watchlist
 
@@ -119,7 +124,7 @@ mfs/
   providers/
     base.py             provider interface + normalize()
     yahoo.py            Yahoo Finance (default)
-    broker.py           placeholder for your broker API
+    upstox.py           Upstox Analytics Token data (+ Yahoo fallback)
 alerts.py               Telegram alert scanner (GitHub Actions)
 .github/workflows/      5-minute schedule for alerts.py
 tests/                  unit tests on synthetic data

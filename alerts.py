@@ -39,9 +39,12 @@ def market_open(now: pd.Timestamp) -> bool:
 
 
 def scan(cfg: AlertConfig, now: pd.Timestamp) -> list[dict]:
-    provider = get_provider(config.get("DATA_PROVIDER", "yahoo"))
+    provider = get_provider(config.get("DATA_PROVIDER", "auto"))
+    print(f"Data source: {provider.name}")
     data = provider.get_bars(ALERT_SYMBOLS, f"{cfg.interval_minutes}m", "5d")
     print(f"Loaded {len(data)} of {len(ALERT_SYMBOLS)} symbols")
+    if getattr(provider, "last_note", ""):
+        print(provider.last_note)
     candidates = []
     for sym, df in data.items():
         df = closed_bars(df, now, cfg.interval_minutes)

@@ -16,14 +16,28 @@ def clamp_period(interval: str, period: str) -> str:
     return f"{limit}d"
 
 
-def get_provider(name: str = "yahoo") -> DataProvider:
-    name = (name or "yahoo").strip().lower()
-    if name == "broker":
-        from .broker import BrokerProvider
+def get_provider(name: str = "auto") -> DataProvider:
+    """Pick the data source.
 
-        return BrokerProvider()
+    auto (default) - Upstox when UPSTOX_ANALYTICS_TOKEN is set (Yahoo fills any gaps), else Yahoo
+    upstox         - same as auto, but complain if the token is missing
+    yahoo-only     - always Yahoo
+    ("yahoo" from older .env files behaves like auto, so adding a token is enough.)
+    """
+    import os
+
     from .yahoo import YahooProvider
 
+    name = (name or "auto").strip().lower()
+    token = os.environ.get("UPSTOX_ANALYTICS_TOKEN", "").strip()
+    if name in ("yahoo-only", "yahoo_only"):
+        return YahooProvider()
+    if token:
+        from .upstox import FallbackProvider, UpstoxProvider
+
+        return FallbackProvider(UpstoxProvider(token), YahooProvider())
+    if name in ("upstox", "broker"):
+        raise RuntimeError("DATA_PROVIDER=upstox but UPSTOX_ANALYTICS_TOKEN is not set")
     return YahooProvider()
 
 

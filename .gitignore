@@ -22,3 +22,6 @@ data/
 # alert memory
 alerts_state.json
 test_telegram.log
+
+# downloaded instrument lists
+.cache/

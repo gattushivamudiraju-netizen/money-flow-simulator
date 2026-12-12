@@ -4,6 +4,7 @@ Run:  streamlit run app.py
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime
 
 import numpy as np
@@ -22,6 +23,14 @@ from mfs.universe import SECTORS, sector_of
 
 config.load_env()
 st.set_page_config(page_title="Money Flow Simulator", page_icon="📈", layout="wide")
+
+# On Streamlit Community Cloud the token lives in the app's Secrets, not in .env.
+try:
+    for _k, _v in st.secrets.items():
+        if isinstance(_v, (str, int, float)) and not os.environ.get(_k):
+            os.environ[_k] = str(_v)
+except Exception:  # no secrets file when running locally
+    pass
 
 GREEN, RED, GOLD, GREY = "#26a69a", "#ef5350", "#f5b041", "#9e9e9e"
 IST = "Asia/Kolkata"
@@ -52,7 +61,7 @@ def fmt_cr(x: float) -> str:
     return f"₹{x:,.2f} Cr"
 
 
-provider_name = config.get("DATA_PROVIDER", "yahoo")
+provider_name = config.get("DATA_PROVIDER", "auto")
 provider = get_provider(provider_name)
 
 
@@ -63,7 +72,11 @@ def fetch(symbols: tuple[str, ...], interval: str, period: str, provider_key: st
 
 def load(symbols, interval, period) -> dict[str, pd.DataFrame]:
     try:
-        return fetch(tuple(symbols), interval, period, provider_name)
+        data = fetch(tuple(symbols), interval, period, provider_name)
+        note = getattr(provider, "last_note", "")
+        if note:
+            st.warning(note)
+        return data
     except Exception as exc:  # network down, bad key, etc.
         st.error(f"Could not load data from {provider.name}: {exc}")
         return {}
