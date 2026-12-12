@@ -6,7 +6,10 @@ echo ================================================
 echo First create an EMPTY public repository named
 echo money-flow-simulator on github.com (no README).
 echo.
-set /p GHUSER=Your GitHub username:
+set GHUSER=
+for /f "tokens=3 delims=/" %%u in ('git remote get-url origin 2^>nul') do set GHUSER=%%u
+if "%GHUSER%"=="" set /p GHUSER=Your GitHub username: 
+echo Using GitHub username: %GHUSER%
 if "%GHUSER%"=="" (
   echo No username entered.
   pause

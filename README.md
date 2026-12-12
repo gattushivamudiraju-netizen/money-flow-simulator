@@ -40,7 +40,33 @@ Signals are indications for study, not trading advice. Test them in replay mode 
 
 Public price/volume data cannot show *who* traded. These are proxies for big-player activity.
 
-## Telegram alerts (works with your computer off)
+## On-demand Telegram bot (recommended)
+
+Message your bot and it scans the market right then and replies. It only answers your own chat id.
+
+| Command | Reply |
+|---|---|
+| `/scan` | Strong BUY / SELL signals right now (stocks under `ALERT_MAX_PRICE`, default ₹1,000) |
+| `/scan SBIN` (or just `SBIN`) | price, bias, money flow, latest signal and nearest order blocks for one stock |
+| `/top` | top money inflows and outflows |
+| `/help` | list of commands |
+
+Results are cached for 2 minutes, so repeated commands don't use up the Upstox request limit.
+
+**Run on Render (free, works with your PC off):**
+1. On render.com, sign in with GitHub, then **New → Web Service** and pick this repository.
+2. Set: Language **Python 3**, Build command `pip install -r requirements-bot.txt`, Start command `python bot.py`, Instance type **Free**.
+3. Add Environment Variables: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `UPSTOX_ANALYTICS_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (any random text), and `PYTHON_VERSION` = `3.11.9`.
+4. Deploy. The bot registers itself with Telegram on start.
+
+Free Render services sleep after 15 minutes without messages. The first message after that takes about a minute to answer.
+
+**Run on your PC instead:** double-click `bot.bat`. It works while the window is open. While it runs, the Render copy doesn't get messages; restart the Render service afterwards.
+
+## Scheduled Telegram alerts (older option)
+
+> Note: GitHub's terms limit Actions on GitHub-hosted runners to work related to building, testing and publishing the project, so a market-scanning schedule there is not a good fit. Prefer the on-demand bot above, and disable this workflow in the Actions tab.
+
 
 `alerts.py` runs on **GitHub Actions** every 5 minutes, Monday to Friday, 09:15–15:35 IST. It sends new signals to your Telegram through your own bot, using Telegram's official Bot API (free).
 
@@ -120,12 +146,14 @@ mfs/
   simulation.py         retest backtest, stats, equity curve
   trade_signals.py      BUY / SELL signal rules
   alerting.py           alert rules, memory, Telegram sender
+  telegram_bot.py       bot commands: /scan, /top, stock details
   config.py             .env loader
   providers/
     base.py             provider interface + normalize()
     yahoo.py            Yahoo Finance (default)
     upstox.py           Upstox Analytics Token data (+ Yahoo fallback)
-alerts.py               Telegram alert scanner (GitHub Actions)
+bot.py                  on-demand Telegram bot (Render or PC)
+alerts.py               scheduled Telegram alert scanner (older option)
 .github/workflows/      5-minute schedule for alerts.py
 tests/                  unit tests on synthetic data
 ```
