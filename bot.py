@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from mfs import config
 from mfs.alerting import TelegramBot
-from mfs.telegram_bot import Scanner, handle_update, register_commands
+from mfs.telegram_bot import Scanner, handle_update, poll_forever, register_commands
 
 WEBHOOK_PATH = "/telegram"
 
@@ -127,24 +127,11 @@ def poll() -> None:
         return
     print(time.strftime("%Y-%m-%d %H:%M:%S"), "starting")
     bot, scanner, owner = make_bot_and_scanner()
-    bot._call("deleteWebhook", {"drop_pending_updates": False})
-    register_commands(bot)
     print("Bot is running on this PC. Message it in Telegram. Press Ctrl+C to stop.")
-    offset = None
-    while True:
-        try:
-            payload = {"timeout": 15, "allowed_updates": ["message", "callback_query"]}
-            if offset is not None:
-                payload["offset"] = offset
-            updates = bot._call("getUpdates", payload).get("result", [])
-            for upd in updates:
-                offset = upd["update_id"] + 1
-                handle_update(upd, bot, scanner, owner)
-        except KeyboardInterrupt:
-            break
-        except Exception as exc:
-            print(time.strftime("%Y-%m-%d %H:%M:%S"), f"Connection problem ({exc}); retrying in 5 s")
-            time.sleep(5)
+    try:
+        poll_forever(bot, scanner, owner)
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":

@@ -305,3 +305,35 @@ def test_ready_command_live_and_closed():
     handle_update({"callback_query": {"id": "q", "data": "rd", "message": {"message_id": 1, "chat": {"id": 7}}}},
                   bot, s, "7")
     assert "Ready to enter" in bot.sent[-1][1]
+
+
+def test_poll_forever_answers_and_waits_on_conflict():
+    import threading as th
+    from mfs.telegram_bot import poll_forever
+
+    class PollBot(FakeBot):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+            self.stop = th.Event()
+
+        def _call(self, method, payload=None):
+            if method != "getUpdates":
+                return {"ok": True}
+            self.calls += 1
+            if self.calls == 1:
+                return {"result": [{"update_id": 7, "message": {"chat": {"id": 555}, "text": "/help"}}]}
+            if self.calls == 2:
+                assert payload["offset"] == 8                   # moved past the answered message
+                raise RuntimeError("Telegram refused: Conflict: terminated by other getUpdates request")
+            self.stop.set()
+            return {"result": []}
+
+    bot, status = PollBot(), {}
+    waits = []
+    stop = bot.stop
+    real_wait = stop.wait
+    stop.wait = lambda t: waits.append(t) or real_wait(0)       # don't really sleep in the test
+    poll_forever(bot, scanner(), "555", stop=stop, status=status, log=lambda m: None)
+    assert "/scan" in bot.sent[-1][1] and status["answered"] == 1
+    assert waits == [60] and status["state"] == "running"

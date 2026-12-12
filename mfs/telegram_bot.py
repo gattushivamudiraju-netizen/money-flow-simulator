@@ -623,3 +623,39 @@ def _chunks(text: str, limit: int = 3900) -> list[str]:
     if cur.strip():
         out.append(cur)
     return out
+
+
+def poll_forever(bot, scanner: Scanner, owner_chat_id: str, stop: threading.Event | None = None,
+                 status: dict | None = None, log: Callable[[str], None] = print) -> None:
+    """Ask Telegram for new messages and answer them, until stop is set.
+
+    Used by bot.py on a PC and by the online dashboard (a background thread). Only one copy may poll
+    a bot at a time: if Telegram reports a conflict, this copy waits a minute and tries again.
+    """
+    status = status if status is not None else {}
+    stop = stop or threading.Event()
+    try:
+        bot._call("deleteWebhook", {"drop_pending_updates": False})
+    except Exception as exc:
+        log(f"Could not clear the webhook ({exc})")
+    register_commands(bot)
+    offset = None
+    while not stop.is_set():
+        try:
+            payload = {"timeout": 15, "allowed_updates": ["message", "callback_query"]}
+            if offset is not None:
+                payload["offset"] = offset
+            updates = bot._call("getUpdates", payload).get("result", [])
+            status.update(state="running", last_poll=time.time(), error="")
+            for upd in updates:
+                offset = upd["update_id"] + 1
+                handle_update(upd, bot, scanner, owner_chat_id)
+                status["answered"] = status.get("answered", 0) + 1
+        except Exception as exc:
+            text = str(exc)
+            conflict = "conflict" in text.lower() or "409" in text
+            status.update(state="other-copy" if conflict else "retrying", error=text[:160])
+            log(time.strftime("%Y-%m-%d %H:%M:%S") +
+                (" Another copy of the bot is running; waiting 60 s" if conflict
+                 else f" Connection problem ({text[:120]}); retrying in 5 s"))
+            stop.wait(60 if conflict else 5)

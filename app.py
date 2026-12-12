@@ -276,6 +276,43 @@ def flash_of(sym: str, prices: dict | None = None) -> str:
     return "up" if p["ltp"] > p["prev"] else "down"
 
 
+@st.cache_resource(show_spinner=False)
+def start_dashboard_bot() -> dict | None:
+    """Run the Telegram bot inside this dashboard (for the online app, so it works with the PC off).
+
+    Switched on by BOT_IN_DASHBOARD = "1" in the app's secrets, together with TELEGRAM_BOT_TOKEN and
+    TELEGRAM_CHAT_ID. Only one copy of the bot can answer at a time, so don't also run it on the PC.
+    """
+    if str(config.get("BOT_IN_DASHBOARD") or "").strip().lower() not in ("1", "true", "yes", "on"):
+        return None
+    token, owner = config.get("TELEGRAM_BOT_TOKEN"), config.get("TELEGRAM_CHAT_ID")
+    status: dict = {"state": "starting", "error": ""}
+    if not token or not owner:
+        status.update(state="missing", error="TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are not set")
+        return status
+    import threading
+    from mfs.alerting import TelegramBot
+    from mfs.telegram_bot import Scanner, poll_forever
+    bot = TelegramBot(token, owner)
+    scanner = Scanner(max_price=float(config.get("ALERT_MAX_PRICE") or 1000))
+    threading.Thread(target=poll_forever, args=(bot, scanner, owner), kwargs={"status": status, "log": lambda m: None},
+                     daemon=True, name="telegram-bot").start()
+    return status
+
+
+bot_status = start_dashboard_bot()
+if bot_status is not None:
+    import time as _time
+    if bot_status.get("state") == "running":
+        ago = _time.time() - bot_status.get("last_poll", _time.time())
+        st.sidebar.caption(f"🤖 **Telegram bot** running in this dashboard · checked {ago:.0f}s ago")
+    elif bot_status.get("state") == "other-copy":
+        st.sidebar.caption("🤖 Telegram bot: another copy is running (on your PC?). Stop that one.")
+    elif bot_status.get("state") == "missing":
+        st.sidebar.caption("🤖 Telegram bot: add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID to the app's secrets.")
+    else:
+        st.sidebar.caption("🤖 Telegram bot starting…" + (f" ({bot_status['error']})" if bot_status.get("error") else ""))
+
 if feed is None:
     st.sidebar.caption("⚪ Live prices off (needs the Upstox token).")
 else:
