@@ -21,7 +21,8 @@ from typing import Callable
 import pandas as pd
 
 from .alerting import closed_bars
-from .calls import backtest_by_day, backtest_calls, backtest_stats, build_calls, scorecard, sparkline
+from .calls import (ENTRY_STATES, READY_MAX_AGE_MIN, backtest_by_day, backtest_calls, backtest_stats,
+                    build_calls, scorecard, sparkline)
 from .news import NewsFeed, age_text
 from .order_blocks import detect_order_blocks
 from .providers import get_provider
@@ -39,6 +40,7 @@ HELP = (
     "/scan - Strong BUY / SELL signals right now (stocks under ₹{max_price:,.0f})\n"
     "/scan SBIN - details for one stock (or just type IOC, SBIN...)\n"
     "/top - top money inflows and outflows\n"
+    "/ready - calls you can still enter right now\n"
     "/calls - today's calls: entry, stop-loss, targets, result + news\n"
     "/backtest - how the calls did over the last month\n"
     "/news SBIN - latest news for a stock\n"
@@ -49,7 +51,7 @@ HELP = (
 
 # Buttons that stay under the chat box
 MAIN_KEYBOARD = {
-    "keyboard": [[{"text": "📋 Calls"}, {"text": "📊 Backtest"}],
+    "keyboard": [[{"text": "🟢 Ready"}, {"text": "📋 Calls"}, {"text": "📊 Backtest"}],
                  [{"text": "🔍 Scan"}, {"text": "💰 Top"}],
                  [{"text": "📰 News"}, {"text": "❓ Help"}]],
     "resize_keyboard": True,
@@ -86,6 +88,15 @@ def call_card(c: dict, now: pd.Timestamp) -> str:
              f"T2    ₹{c['target2']:,.2f}"
              "</pre>",
              f"{STATUS_ICON.get(status, '')} {html.escape(status)}{res_txt}"]
+    lp, mv = c.get("last_price"), c.get("move_r")
+    if lp is not None and not pd.isna(lp):
+        mv_txt = "" if mv is None or pd.isna(mv) else f" ({mv:+.1f}R {'in favour' if mv >= 0 else 'against'})"
+        lines.insert(1, f"💹 Now <b>₹{lp:,.2f}</b>{mv_txt}")
+    state = c.get("entry_state") or ""
+    if state == "ready":
+        lines.insert(1, f"🟢 <b>READY TO ENTER</b> near ₹{c['entry']:,.2f}")
+    elif state in ("moved", "near_stop", "stale", "running"):
+        lines.insert(1, html.escape(ENTRY_STATES[state]))
     if c.get("headline"):
         link = f' <a href="{html.escape(c["headline_link"])}">read</a>' if c.get("headline_link") else ""
         lines.append(f"📰 {html.escape(c['headline'])} <i>({age_text(c['headline_time'], now)})</i>{link}")
@@ -205,8 +216,44 @@ class Scanner:
         news_syms = list(dict.fromkeys(tbl.head(limit)["symbol"]))[:6]
         for i in range(0, len(news_syms), 3):
             rows.append([_btn(f"📰 {x}", f"n:{x}") for x in news_syms[i:i + 3]])
-        rows.append([_btn("📊 Backtest", "bt"), _btn("🔄 Refresh", f"c:{side}")])
+        rows.append([_btn("🟢 Ready", "rd"), _btn("📊 Backtest", "bt"), _btn("🔄 Refresh", f"c:{side}")])
         return Reply("\n".join(lines).strip(), {"inline_keyboard": rows})
+
+    def ready(self) -> Reply:
+        """Only the calls that are still worth entering at the current price."""
+        data = self.analyse(ALERT_SYMBOLS)
+        if not data:
+            return Reply("⚠️ Couldn't load market data right now. Try again in a minute.")
+        now = self.clock()
+        full = build_calls(data, max_price=self.max_price, strong_only=True, now=now)
+        ready = full[full["entry_state"] == "ready"] if not full.empty else full
+        live = market_open(now) and now.time() <= dtime(15, 20)
+        buttons = {"inline_keyboard": [[_btn("🔄 Refresh", "rd"), _btn("📋 All calls", "c:ALL")]]}
+        lines = [f"🟢 <b>Ready to enter</b> · {now:%a %d %b %H:%M}",
+                 f"<i>Strong calls from the last {READY_MAX_AGE_MIN} min, price still near the entry, "
+                 f"stocks under ₹{self.max_price:,.0f}</i>", ""]
+        if not live:
+            lines.append("🌙 Market closed. Ready calls show here between 9:15 and 15:20 IST.")
+            lines.append("Tap 📋 All calls to see the last session.")
+            return Reply("\n".join(lines), buttons)
+        if ready.empty:
+            lines.append("Nothing ready to enter right now. Tap 🔄 Refresh in a few minutes.")
+        else:
+            try:
+                news = self.news.get(list(ready["symbol"]))
+            except Exception:
+                news = {}
+            ready = build_calls({s: data[s] for s in ready["symbol"]}, max_price=self.max_price,
+                                strong_only=True, news=news, now=now)
+            ready = ready[ready["entry_state"] == "ready"]
+            for _, c in ready.head(8).iterrows():
+                lines.append(call_card(c.to_dict(), now))
+                lines.append("")
+        others = int(full["entry_state"].isin(["moved", "near_stop", "stale"]).sum()) if not full.empty else 0
+        if others:
+            lines.append(f"<i>{others} other open call(s) moved too far or are old. Don't chase them.</i>")
+        lines.append("<i>Exit: at SL, at T2, or 15:20 IST. After T1, move SL to entry. Not investment advice.</i>")
+        return Reply("\n".join(lines).strip(), buttons)
 
     def backtest(self, period: str = "1mo") -> Reply:
         """How the Strong calls did, session by session, over the loaded history."""
@@ -414,6 +461,8 @@ def reply_for(text: str, scanner: Scanner) -> str:
         return Reply(HELP.format(max_price=scanner.max_price), MAIN_KEYBOARD)
     if cmd in ("/backtest", "backtest", "/bt"):
         return scanner.backtest()
+    if cmd in ("/ready", "ready", "/enter"):
+        return scanner.ready()
     if cmd in ("/scan", "scan"):
         return scanner.stock(parts[1]) if len(parts) > 1 else scanner.scan()
     if cmd in ("/top", "top"):
@@ -425,6 +474,8 @@ def reply_for(text: str, scanner: Scanner) -> str:
         return scanner.news_for(parts[1]) if len(parts) > 1 else scanner.news_overview()
     words = " ".join(parts).lower()
     # plain-language requests
+    if any(w in words for w in ("ready", "enter now", "can i enter", "what to buy now")):
+        return scanner.ready()
     if any(w in words for w in ("backtest", "back test", "performance", "how did", "past result")):
         return scanner.backtest()
     if any(w in words for w in ("call", "entry", "target", "stop loss", "stoploss", "exit")):
@@ -450,6 +501,7 @@ def reply_for(text: str, scanner: Scanner) -> str:
 COMMANDS = [
     {"command": "scan", "description": "Strong BUY / SELL signals right now"},
     {"command": "top", "description": "Top money inflows and outflows"},
+    {"command": "ready", "description": "Calls you can still enter right now"},
     {"command": "calls", "description": "Today's calls: entry, SL, targets, result, news"},
     {"command": "backtest", "description": "How the calls did over the last month"},
     {"command": "news", "description": "Latest news: /news SBIN"},
@@ -539,6 +591,8 @@ def handle_button(cb: dict, bot, scanner: Scanner, owner_chat_id: str) -> bool:
                 _send_reply(bot, reply)
             elif data.startswith("n:"):
                 _send_reply(bot, scanner.news_for(data[2:]))
+            elif data == "rd":
+                _send_reply(bot, scanner.ready())
             elif data == "bt":
                 _send(bot, "⏳ Running backtest… the first one takes about 30 s")
                 _send_reply(bot, scanner.backtest())

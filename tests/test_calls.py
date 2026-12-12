@@ -61,3 +61,29 @@ def test_backtest_over_sessions():
     assert st["best_day"][1] == 2.0 and st["worst_day"][1] == 1.0
     assert sparkline([0, 1, 2]) == "▁▄█" and sparkline([]) == ""
     assert backtest_calls({}).empty and backtest_stats(None)["calls"] == 0
+
+
+def test_entry_state_rules():
+    from mfs.calls import entry_state
+    t = lambda h: pd.Timestamp(f"2026-12-11 {h}", tz=IST)  # noqa: E731  (a Friday)
+    # BUY entry 100, stop 99 -> 1R = ₹1
+    assert entry_state("open", "BUY", 100, 99, 100.2, t("10:00"), t("10:20")) == ("ready", 0.2)
+    assert entry_state("open", "BUY", 100, 99, 99.6, t("10:00"), t("10:20"))[0] == "ready"     # better price
+    assert entry_state("open", "BUY", 100, 99, 100.5, t("10:00"), t("10:20"))[0] == "moved"
+    assert entry_state("open", "BUY", 100, 99, 99.2, t("10:00"), t("10:20"))[0] == "near_stop"
+    assert entry_state("open", "BUY", 100, 99, 100, t("10:00"), t("11:00"))[0] == "stale"       # > 45 min
+    assert entry_state("open", "BUY", 100, 99, 100, t("15:15"), t("15:25"))[0] == "market_closed"
+    assert entry_state("open", "BUY", 100, 99, 100, t("10:00"), pd.Timestamp("2026-12-13 10:20", tz=IST))[0] \
+        == "market_closed"                                                                       # Sunday
+    # SELL entry 100, stop 101: price falling is in the trade's favour
+    assert entry_state("open", "SELL", 100, 101, 99.8, t("10:00"), t("10:10")) == ("ready", 0.2)
+    assert entry_state("open", "SELL", 100, 101, 99.5, t("10:00"), t("10:10"))[0] == "moved"
+    assert entry_state("T1 hit", "BUY", 100, 99, 101.2, t("10:00"), t("10:20"))[0] == "running"
+    assert entry_state("stop hit", "BUY", 100, 99, 98, t("10:00"), t("10:20"))[0] == "done"
+
+
+def test_build_calls_has_live_price_and_state():
+    data = {"A": analysed(100.1, [sig("2026-12-11 15:00")])}
+    c = build_calls(data, now=pd.Timestamp("2026-12-11 15:10", tz=IST))
+    assert c["last_price"].iloc[0] == 100.1 and round(c["move_r"].iloc[0], 2) == 0.1
+    assert c["entry_state"].iloc[0] == "ready"

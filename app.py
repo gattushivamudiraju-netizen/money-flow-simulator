@@ -7,6 +7,7 @@ from __future__ import annotations
 import html as htmllib
 import os
 from datetime import datetime
+from datetime import time as dtime
 
 import numpy as np
 import pandas as pd
@@ -22,7 +23,8 @@ from mfs.simulation import BacktestConfig, backtest_order_blocks, equity_curve, 
 from mfs.trade_plan import STATUS_ICON, add_plans
 from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
 from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
-from mfs.calls import backtest_by_day, backtest_calls, backtest_stats, build_calls, scorecard
+from mfs.calls import (ENTRY_STATES, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
+                       backtest_calls, backtest_stats, build_calls, scorecard)
 from mfs.news import NewsFeed, age_text
 
 config.load_env()
@@ -661,11 +663,23 @@ def calls_page() -> None:
         blocks_ = obs_for(ind_)
         analysed[sym_] = {"ind": ind_, "blocks": blocks_,
                           "signals": add_plans(ind_, generate_signals(ind_, blocks_, sig_cfg), blocks_)}
-    tab_today, tab_bt = st.tabs(["📋 Today's calls", "📊 Backtest"])
+    news, news_err = {}, ""
+    if show_news:
+        with_sigs = tuple(sorted(s_ for s_, d_ in analysed.items() if not d_["signals"].empty))
+        if with_sigs:
+            news, news_err = fetch_news(with_sigs, "upstox" if config.get("UPSTOX_ANALYTICS_TOKEN") else "yahoo")
+    now = pd.Timestamp.now(tz=IST)
+    calls = build_calls(analysed, max_price=max_px, strong_only=strong_only, news=news, now=now)
+    if side != "All":
+        calls = calls[calls["side"] == side]
+    n_ready = int((calls["entry_state"] == "ready").sum()) if not calls.empty else 0
+    tab_ready, tab_today, tab_bt = st.tabs([f"🟢 Ready to enter ({n_ready})", "📋 Today's calls", "📊 Backtest"])
+    with tab_ready:
+        ready_tab(analysed, data, calls, news, now)
+    with tab_today:
+        calls_today(analysed, data, calls, news, news_err, show_news, now)
     with tab_bt:
         backtest_tab(analysed, data, max_px, strong_only, side)
-    with tab_today:
-        calls_today(analysed, data, max_px, strong_only, side, show_news)
 
 
 CARD_CSS = """
@@ -700,6 +714,16 @@ CARD_CSS = """
 .mf-why{font-size:.82rem;opacity:.75;margin-top:4px}
 .mf-news{font-size:.84rem;margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.035)}
 .mf-news a{text-decoration:none}
+.mf-price{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-top:10px}
+.mf-price .lbl{font-size:.75rem;opacity:.65;text-transform:uppercase;letter-spacing:.6px}
+.mf-price .ltp{font-size:1.35rem;font-weight:800}
+.mf-price span:last-child{font-size:.85rem;font-weight:600}
+.mf-ready{margin-top:10px;padding:8px 12px;border-radius:10px;font-weight:800;font-size:.9rem;
+  background:rgba(38,166,154,.22);border:1px solid rgba(38,166,154,.7);color:#7fe3d8;
+  animation:mfpulse 2s ease-in-out infinite}
+@keyframes mfpulse{0%,100%{box-shadow:0 0 0 0 rgba(38,166,154,.0)}50%{box-shadow:0 0 0 4px rgba(38,166,154,.25)}}
+.mf-state{margin-top:10px;padding:6px 12px;border-radius:10px;font-size:.85rem;font-weight:600;
+  background:rgba(255,193,7,.12);border:1px solid rgba(255,193,7,.4);color:#ffd666}
 </style>
 """
 
@@ -736,6 +760,20 @@ def call_card_html(c, last_price, now) -> str:
         news_html = (f'<div class="mf-news">📰 {e(c["headline"])} '
                      f'<span style="opacity:.6">({e(age_text(c["headline_time"], now))})</span>{link}</div>')
     now_label = "exit" if done else "now"
+    ltp = float(last_price)
+    diff = ltp - float(c["entry"])
+    mv = c.get("move_r")
+    mv_txt = "" if mv is None or pd.isna(mv) else f" · {mv:+.1f}R {'in favour' if mv >= 0 else 'against'}"
+    good = (mv is not None and not pd.isna(mv) and mv >= 0)
+    price_row = (f'<div class="mf-price"><span class="lbl">Now</span><span class="ltp">₹{ltp:,.2f}</span>'
+                 f'<span class="{"mf-pos" if good else "mf-neg"}">{diff:+,.2f} vs entry{mv_txt}</span></div>')
+    state = c.get("entry_state") or ""
+    banner = ""
+    if state == "ready":
+        banner = (f'<div class="mf-ready">🟢 READY TO ENTER · {"buy" if buy else "sell"} near '
+                  f'₹{c["entry"]:,.2f} · SL ₹{c["stop"]:,.2f}</div>')
+    elif state in ("moved", "near_stop", "stale", "running"):
+        banner = f'<div class="mf-state">{e(ENTRY_STATES[state])}</div>'
     return f"""
 <div class="mf-head">
   <span class="mf-side {'mf-buy' if buy else 'mf-sell'}">{'▲ BUY' if buy else '▼ SELL'}</span>
@@ -743,6 +781,7 @@ def call_card_html(c, last_price, now) -> str:
   <span class="mf-time">{c['time']:%H:%M}{star}</span>
   <span class="mf-badge {bcls}">{badge}</span>
 </div>
+{banner}{price_row}
 <div class="mf-bar" title="Stop-loss → Entry → Target 1 → Target 2">
   <div class="mf-tick" style="left:33.3%"></div><div class="mf-tick" style="left:66.6%"></div>
   <div class="mf-now" style="left:{pos:.1f}%" title="{now_label} ₹{price:,.2f}"></div>
@@ -753,22 +792,80 @@ def call_card_html(c, last_price, now) -> str:
   <div class="mf-lv t"><div class="k">🎯 T1</div><div class="v">₹{c['target1']:,.2f}</div></div>
   <div class="mf-lv t"><div class="k">🎯 T2</div><div class="v">₹{c['target2']:,.2f}</div></div>
 </div>
-<div class="mf-meta">Risk {c['risk_pct']:.2f}% · {now_label} ₹{price:,.2f}</div>
+<div class="mf-meta">Risk {c['risk_pct']:.2f}%{f" · closed at ₹{price:,.2f}" if done else ""}</div>
 <div class="mf-why">Why: {e(str(c['reasons']))}</div>
 {news_html}
 """
 
 
-def calls_today(analysed, data, max_px, strong_only, side, show_news) -> None:
-    now = pd.Timestamp.now(tz=IST)
-    news, news_err = {}, ""
-    if show_news:
-        with_sigs = tuple(sorted(s_ for s_, d_ in analysed.items() if not d_["signals"].empty))
-        if with_sigs:
-            news, news_err = fetch_news(with_sigs, "upstox" if config.get("UPSTOX_ANALYTICS_TOKEN") else "yahoo")
-    calls = build_calls(analysed, max_price=max_px, strong_only=strong_only, news=news, now=now)
-    if side != "All":
-        calls = calls[calls["side"] == side]
+def card_grid(calls, analysed, news, now, key: str) -> None:
+    """Calls as cards, two per row, each with news and chart buttons."""
+    cols = st.columns(2)
+    for n, (i, c_) in enumerate(calls.iterrows()):
+        d_ = analysed[c_["symbol"]]
+        with cols[n % 2].container(border=True):
+            st.markdown(call_card_html(c_, d_["ind"]["close"].iloc[-1], now), unsafe_allow_html=True)
+            b1, b2 = st.columns(2)
+            items = news.get(c_["symbol"], [])[:5]
+            with b1.popover(f"📰 News ({len(items)})"):
+                if not items:
+                    st.caption("No recent news found.")
+                for n_ in items:
+                    link = f" · [read]({n_['link']})" if n_.get("link") else ""
+                    st.markdown(f"**{n_['heading']}**  \n<small>{age_text(n_['time'], now)}{link}</small>",
+                                unsafe_allow_html=True)
+            if b2.toggle("📈 Chart", key=f"{key}_chart_{i}"):
+                sess = last_session(d_["ind"])
+                one = d_["signals"][d_["signals"]["time"] == c_["time"]]
+                show_fig(price_chart(sess, [x for x in d_["blocks"] if x.invalidated_at is None
+                                            or x.invalidated_at >= sess.index[0]],
+                                     f"{c_['symbol']} · {interval}", clip_start=sess.index[0], height=420,
+                                     signals=one), f"{key}_fig_{i}")
+
+
+def ready_tab(analysed, data, calls, news, now) -> None:
+    st.markdown(CARD_CSS, unsafe_allow_html=True)
+    ready = calls[calls["entry_state"] == "ready"] if not calls.empty else calls
+    live = now.weekday() < 5 and dtime(9, 15) <= now.time() <= dtime(15, 20)
+    if not live:
+        nxt = now + pd.Timedelta(days=1)
+        while nxt.weekday() >= 5:
+            nxt += pd.Timedelta(days=1)
+        when = "today" if now.weekday() < 5 and now.time() < dtime(9, 15) else f"{nxt:%a %d %b}"
+        st.info(f"🌙 Market closed. Calls that are ready to enter show here between 9:15 and 15:20 IST "
+                f"(next session: {when}), and the page refreshes by itself. See **📋 Today's calls** for the "
+                "last session.")
+    st.caption(f"🟢 **Ready to enter** = a Strong call from the last {READY_MAX_AGE_MIN} minutes, still open, with "
+               f"the price within {READY_MAX_MOVE_R:.1f}R above the entry (or up to {abs(READY_MIN_MOVE_R):.1f}R "
+               "below it, which is a better price) and before 15:20. If the price has run further, don't chase it.")
+    if ready.empty:
+        if live:
+            st.success("Nothing ready to enter right now. This page checks again every couple of minutes.")
+    else:
+        st.markdown(f"### 🟢 {len(ready)} call{'s' if len(ready) != 1 else ''} ready to enter")
+        card_grid(ready, analysed, news, now, key="ready")
+
+    others = calls[calls["entry_state"].isin(["moved", "near_stop", "stale", "running"])] if not calls.empty \
+        else calls
+    if not others.empty:
+        st.markdown("#### Other open calls (don't enter now)")
+        v = others.copy()
+        v["time"] = v["time"].dt.strftime("%H:%M")
+        v["call"] = [("🟢 " if s_ == "BUY" else "🔴 ") + s_ for s_ in v["side"]]
+        v["state"] = [ENTRY_STATES.get(x, x) for x in v["entry_state"]]
+        show_table(v[["time", "symbol", "call", "last_price", "entry", "stop", "target1", "target2", "move_r",
+                      "state"]], column_config={
+            "time": "Time", "symbol": "Stock", "call": "Call",
+            "last_price": st.column_config.NumberColumn("Now", format="₹%.2f"),
+            "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
+            "stop": st.column_config.NumberColumn("Stop-loss", format="₹%.2f"),
+            "target1": st.column_config.NumberColumn("T1", format="₹%.2f"),
+            "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
+            "move_r": st.column_config.NumberColumn("Moved", format="%+.1fR"),
+            "state": "Status"})
+
+
+def calls_today(analysed, data, calls, news, news_err, show_news, now) -> None:
     data_caption(data)
     if show_news:
         got = sum(1 for v in news.values() if v)
@@ -821,28 +918,7 @@ def calls_today(analysed, data, max_px, strong_only, side, show_news) -> None:
                    })
     else:
         shown = calls.head(24)
-        cols = st.columns(2)
-        for n, (i, c_) in enumerate(shown.iterrows()):
-            d_ = analysed[c_["symbol"]]
-            with cols[n % 2].container(border=True):
-                st.markdown(call_card_html(c_, d_["ind"]["close"].iloc[-1], now), unsafe_allow_html=True)
-                b1, b2 = st.columns(2)
-                items = news.get(c_["symbol"], [])[:5]
-                with b1.popover(f"📰 News ({len(items)})"):
-                    if not items:
-                        st.caption("No recent news found.")
-                    for n_ in items:
-                        link = f" · [read]({n_['link']})" if n_.get("link") else ""
-                        st.markdown(f"**{n_['heading']}**  \n<small>{age_text(n_['time'], now)}{link}</small>",
-                                    unsafe_allow_html=True)
-                show_chart = b2.toggle("📈 Chart", key=f"call_chart_{i}")
-                if show_chart:
-                    sess = last_session(d_["ind"])
-                    one = d_["signals"][d_["signals"]["time"] == c_["time"]]
-                    show_fig(price_chart(sess, [x for x in d_["blocks"] if x.invalidated_at is None
-                                                or x.invalidated_at >= sess.index[0]],
-                                         f"{c_['symbol']} · {interval}", clip_start=sess.index[0], height=420,
-                                         signals=one), f"call_fig_{i}")
+        card_grid(shown, analysed, news, now, key="today")
         if len(calls) > len(shown):
             st.caption(f"Showing {len(shown)} of {len(calls)} calls. Switch to 📋 Table to see all.")
     st.caption("The bar runs from the 🛑 stop-loss (left) through the entry and Target 1 to Target 2 (right); the "

@@ -259,7 +259,7 @@ def test_calls_card_buttons_and_side_filter():
 def test_help_has_keyboard_and_buttons_route():
     s = scanner()
     h = reply_for("/start", s)
-    assert h.markup["keyboard"][0][0]["text"] == "📋 Calls"
+    assert h.markup["keyboard"][0][0]["text"] == "🟢 Ready" and h.markup["keyboard"][0][1]["text"] == "📋 Calls"
     assert "Backtest" in reply_for("📊 Backtest", s)
     assert "Top inflows" in reply_for("💰 Top", s)
     assert "Strong BUY" in reply_for("🔍 Scan", s)
@@ -292,3 +292,16 @@ def test_message_reply_sends_buttons():
     handle_update({"message": {"chat": {"id": 555}, "text": "/calls"}}, bot, s, "555")
     assert bot.markups[0]["keyboard"]                      # bottom buttons with "Scanning…"
     assert bot.markups[-1]["inline_keyboard"]              # filter / news buttons under the calls
+
+
+def test_ready_command_live_and_closed():
+    early = pd.Timestamp("2026-12-11 10:25", tz=IST)          # 5 min after the big BUY bar
+    r = reply_for("🟢 Ready", scanner(clock=early))
+    assert "Ready to enter" in r and "READY TO ENTER" in r and "Now <b>₹" in r
+    assert r.markup["inline_keyboard"][0][0]["callback_data"] == "rd"
+    closed = reply_for("/ready", scanner(clock=CLOSED))
+    assert "Market closed" in closed and "READY TO ENTER" not in closed
+    s, bot = scanner(clock=early), FakeBot()
+    handle_update({"callback_query": {"id": "q", "data": "rd", "message": {"message_id": 1, "chat": {"id": 7}}}},
+                  bot, s, "7")
+    assert "Ready to enter" in bot.sent[-1][1]

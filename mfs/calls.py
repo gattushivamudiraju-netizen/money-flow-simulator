@@ -6,13 +6,65 @@ research-analyst registration.
 """
 from __future__ import annotations
 
+from datetime import time as dtime
+
 import pandas as pd
 
 from .news import fresh
 
 CALL_COLS = ["time", "symbol", "side", "strength", "entry", "stop", "target1", "target2", "risk_pct",
              "status", "exit_price", "result_r", "reasons", "news_count", "headline", "headline_time",
-             "headline_link"]
+             "headline_link", "last_price", "move_r", "entry_state"]
+
+# When is an open call still worth entering?
+READY_MAX_AGE_MIN = 45      # signal is at most this old
+READY_MAX_MOVE_R = 0.3      # price has not run more than 0.3R past the entry
+READY_MIN_MOVE_R = -0.6     # and is not too close to the stop-loss
+LAST_ENTRY = dtime(15, 20)
+
+ENTRY_STATES = {
+    "ready": "🟢 Ready to enter",
+    "moved": "🏃 Moved away, don't chase",
+    "near_stop": "⚠️ Near stop-loss, skip",
+    "stale": "⌛ Signal is old",
+    "market_closed": "🌙 Market closed",
+    "running": "▶️ Running",
+    "done": "",
+}
+
+
+def entry_state(status: str, side: str, entry: float, stop: float, last_price: float,
+                signal_time: pd.Timestamp, now: pd.Timestamp | None) -> tuple[str, float | None]:
+    """(state, move_r): is this call still a good entry at last_price?
+
+    move_r is how far the price has moved from the entry, in R, in the trade's favour (+) or against it (-).
+    """
+    risk = abs(float(entry) - float(stop))
+    move = None
+    if risk > 0 and last_price is not None and not pd.isna(last_price):
+        move = round((float(last_price) - float(entry)) / risk * (1 if side == "BUY" else -1), 2)
+    status = str(status)
+    if status == "T1 hit":
+        return "running", move
+    if status != "open":
+        return "done", move
+    if now is None:
+        return "market_closed", move
+    local = now.tz_convert("Asia/Kolkata") if now.tzinfo else now
+    sig_local = signal_time.tz_convert("Asia/Kolkata") if signal_time.tzinfo else signal_time
+    live = (local.weekday() < 5 and local.date() == sig_local.date()
+            and dtime(9, 15) <= local.time() <= LAST_ENTRY)
+    if not live:
+        return "market_closed", move
+    if (local - sig_local) > pd.Timedelta(minutes=READY_MAX_AGE_MIN):
+        return "stale", move
+    if move is None:
+        return "stale", move
+    if move > READY_MAX_MOVE_R:
+        return "moved", move
+    if move < READY_MIN_MOVE_R:
+        return "near_stop", move
+    return "ready", move
 
 
 def build_calls(analysed: dict[str, dict], session_date=None, max_price: float | None = 1000.0,
@@ -38,6 +90,7 @@ def build_calls(analysed: dict[str, dict], session_date=None, max_price: float |
         recent = fresh(items, hours=48, now=now) if items else []
         top = items[0] if items else None
         for _, r in today.iterrows():
+            state, move = entry_state(r["status"], r["side"], r["entry"], r["stop"], price, r["time"], now)
             rows.append({
                 "time": r["time"], "symbol": sym, "side": r["side"], "strength": r["strength"],
                 "entry": r["entry"], "stop": r["stop"], "target1": r["target1"], "target2": r["target2"],
@@ -47,6 +100,7 @@ def build_calls(analysed: dict[str, dict], session_date=None, max_price: float |
                 "headline": top["heading"] if top else "",
                 "headline_time": top["time"] if top else None,
                 "headline_link": top["link"] if top else "",
+                "last_price": price, "move_r": move, "entry_state": state,
             })
     if not rows:
         return pd.DataFrame(columns=CALL_COLS)
