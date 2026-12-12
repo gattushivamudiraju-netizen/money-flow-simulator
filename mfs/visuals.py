@@ -2,7 +2,6 @@
 (no outside downloads) for streamlit.components.v1.html.
 
     sector_race_html   - press play: sectors race through the day as money comes in and goes out
-    whale_radar_html   - a radar sweep that blips every big order of the session
     ticker_html        - a scrolling exchange-style strip of the latest signals and big orders
 """
 from __future__ import annotations
@@ -44,17 +43,6 @@ def sector_race_frames(indicators: dict[str, pd.DataFrame], sector_of, day=None)
     frame = pd.DataFrame(per_sector).sort_index().fillna(0.0).cumsum()
     return {"times": [t.strftime("%H:%M") for t in frame.index],
             "series": {c: [round(float(v), 2) for v in frame[c]] for c in frame.columns}}
-
-
-def radar_rows(feed: pd.DataFrame) -> list[dict]:
-    out = []
-    for _, r in feed.iterrows():
-        t = r["time"]
-        out.append({"s": str(r["symbol"]), "side": str(r["side"]),
-                    "m": t.hour * 60 + t.minute, "hm": t.strftime("%H:%M"),
-                    "v": round(float(r["value_cr"]), 2), "rv": round(float(r["rvol"]), 1),
-                    "p": round(float(r["price"]), 2)})
-    return out
 
 
 # ---------------------------------------------------------------- shared look
@@ -140,97 +128,6 @@ window.addEventListener("resize", () => N && draw(i));
 def sector_race_html(frames: dict, height: int = 380) -> str:
     return (_RACE.replace("__CSS__", _BASE_CSS).replace("__H__", str(height))
             .replace("__DATA__", _payload(frames)))
-
-
-# ---------------------------------------------------------------- 🐋 whale radar
-_RADAR = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>__CSS__
-#wrap{position:relative;display:flex;gap:14px;align-items:flex-start;flex-wrap:nowrap}
-canvas{display:block}
-#side{flex:1;min-width:180px;font-size:13px}
-#side h4{margin:4px 0 8px;font-size:13px;letter-spacing:.5px;opacity:.85}
-.w{display:flex;justify-content:space-between;gap:8px;padding:6px 9px;margin-bottom:5px;border-radius:8px;
-  background:rgba(255,255,255,.04);border-left:3px solid #888}
-.w b{font-size:13px}.w span{opacity:.75;font-size:12px}
-</style></head><body><div id="wrap"><canvas id="c"></canvas><div id="side"></div><div class="tip" id="tip"></div></div>
-<script>
-const D = __DATA__, S = __SIZE__;
-const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const cv = document.getElementById("c"), ctx = cv.getContext("2d"), tip = document.getElementById("tip");
-const dpr = window.devicePixelRatio || 1, side = document.getElementById("side");
-const BW = document.body.clientWidth || 700;
-const size = BW >= 420 ? Math.max(220, Math.min(S, BW - 200)) : Math.max(220, Math.min(S, BW - 6));
-if (BW < 420) side.style.display = "none";      // small phones: tap the blips instead
-window.addEventListener("resize", () => { if (Math.abs((document.body.clientWidth || 0) - BW) > 60) location.reload(); });
-cv.style.width = size + "px"; cv.style.height = size + "px"; cv.width = size * dpr; cv.height = size * dpr;
-ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-const C = size / 2, R = size / 2 - 26, OPEN = 555, CLOSE = 930;      // 9:15 .. 15:30 in minutes
-const ang = m => -Math.PI / 2 + (Math.max(OPEN, Math.min(CLOSE, m)) - OPEN) / (CLOSE - OPEN) * 2 * Math.PI;
-const maxV = Math.max(1, ...D.map(d => d.v));
-const blips = D.map(d => {
-  const a = ang(d.m), rr = R * (0.28 + 0.68 * Math.min(1, Math.log(1 + d.rv) / Math.log(13)));
-  return {d, a, x: C + Math.cos(a) * rr, y: C + Math.sin(a) * rr, size: 3 + 11 * Math.sqrt(d.v / maxV),
-          col: d.side === "Buy" ? "38,166,154" : d.side === "Sell" ? "239,83,80" : "170,170,170", glow: 0};
-});
-// side list: the biggest whales
-const whales = D.slice().sort((a, b) => b.v - a.v).slice(0, 7);
-side.innerHTML = "<h4>🐋 BIGGEST ORDERS THIS SESSION</h4>" + (whales.length ? whales.map(d =>
-  `<div class="w" style="border-left-color:${d.side === "Buy" ? "#26a69a" : d.side === "Sell" ? "#ef5350" : "#888"}">` +
-  `<div><b>${esc(d.s)}</b> <span>${d.side === "Buy" ? "buy" : d.side === "Sell" ? "sell" : "flat"} · ${d.hm}</span></div>` +
-  `<div><b>₹${d.v.toLocaleString("en-IN", {maximumFractionDigits: 1})} Cr</b> <span>${d.rv}x</span></div></div>`).join("")
-  : "<div style='opacity:.7'>No big orders yet.</div>");
-let sweep = -Math.PI / 2, last = performance.now(), hover = null;
-const labels = [[555, "9:15"], [600, "10:00"], [660, "11:00"], [720, "12:00"], [780, "13:00"], [840, "14:00"], [900, "15:00"]];
-function frame(now) {
-  const dt = Math.min(60, now - last) / 1000; last = now;
-  const prev = sweep; sweep += dt * (2 * Math.PI / 5);           // one turn every 5 seconds
-  ctx.clearRect(0, 0, size, size);
-  const bg = ctx.createRadialGradient(C, C, 0, C, C, R);
-  bg.addColorStop(0, "rgba(20,60,55,.55)"); bg.addColorStop(1, "rgba(10,20,25,.75)");
-  ctx.fillStyle = bg; ctx.beginPath(); ctx.arc(C, C, R, 0, 6.283); ctx.fill();
-  ctx.strokeStyle = "rgba(77,208,196,.22)"; ctx.lineWidth = 1;
-  [0.25, 0.5, 0.75, 1].forEach(f => { ctx.beginPath(); ctx.arc(C, C, R * f, 0, 6.283); ctx.stroke(); });
-  ctx.beginPath(); ctx.moveTo(C - R, C); ctx.lineTo(C + R, C); ctx.moveTo(C, C - R); ctx.lineTo(C, C + R); ctx.stroke();
-  ctx.fillStyle = "rgba(232,234,237,.7)"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
-  labels.forEach(([m, t]) => { const a = ang(m); ctx.fillText(t, C + Math.cos(a) * (R + 14), C + Math.sin(a) * (R + 14) + 4); });
-  // sweep beam
-  for (let k = 0; k < 24; k++) {
-    const a1 = sweep - k * 0.035, a0 = a1 - 0.035;
-    ctx.fillStyle = `rgba(77,208,196,${0.22 * (1 - k / 24)})`;
-    ctx.beginPath(); ctx.moveTo(C, C); ctx.arc(C, C, R, a0, a1); ctx.closePath(); ctx.fill();
-  }
-  ctx.strokeStyle = "rgba(167,243,234,.9)"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(C, C);
-  ctx.lineTo(C + Math.cos(sweep) * R, C + Math.sin(sweep) * R); ctx.stroke();
-  const norm = a => ((a % 6.283) + 6.283) % 6.283;
-  for (const b of blips) {
-    const p = norm(prev), s = norm(sweep), a = norm(b.a);
-    if ((p <= s && a > p && a <= s) || (p > s && (a > p || a <= s))) b.glow = 1;      // the beam just passed
-    b.glow = Math.max(0.18, b.glow - dt * 0.35);
-    const g = ctx.createRadialGradient(b.x, b.y, 0, b.x, b.y, b.size * 2.4);
-    g.addColorStop(0, `rgba(${b.col},${0.9 * b.glow + 0.1})`); g.addColorStop(1, `rgba(${b.col},0)`);
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(b.x, b.y, b.size * 2.4, 0, 6.283); ctx.fill();
-    ctx.fillStyle = `rgba(${b.col},${0.55 + 0.45 * b.glow})`; ctx.beginPath(); ctx.arc(b.x, b.y, b.size * 0.55, 0, 6.283); ctx.fill();
-    if (b === hover) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(b.x, b.y, b.size * 0.9, 0, 6.283); ctx.stroke(); }
-  }
-  ctx.fillStyle = "rgba(232,234,237,.55)"; ctx.font = "10px sans-serif";
-  ctx.fillText("centre = normal size · edge = very unusual size", C, size - 4);
-  requestAnimationFrame(frame);
-}
-requestAnimationFrame(frame);
-cv.addEventListener("mousemove", ev => {
-  const r = cv.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
-  hover = blips.find(b => Math.hypot(b.x - x, b.y - y) < Math.max(7, b.size)) || null;
-  if (!hover) { tip.style.display = "none"; return; }
-  const d = hover.d; tip.style.display = "block";
-  tip.innerHTML = `🐋 <b>${esc(d.s)}</b> · ${d.side} at ${d.hm}<br>₹${d.v.toLocaleString("en-IN")} Cr · ${d.rv}x normal volume<br>Price ₹${d.p.toLocaleString("en-IN")}`;
-  tip.style.left = (x + 14) + "px"; tip.style.top = (y + 14) + "px";
-});
-cv.addEventListener("mouseleave", () => { hover = null; tip.style.display = "none"; });
-</script></body></html>"""
-
-
-def whale_radar_html(rows: list[dict], size: int = 440) -> str:
-    return (_RADAR.replace("__CSS__", _BASE_CSS).replace("__SIZE__", str(size))
-            .replace("__DATA__", _payload(rows)))
 
 
 # ---------------------------------------------------------------- 📟 ticker tape

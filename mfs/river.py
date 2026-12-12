@@ -1,21 +1,34 @@
 """Animated 'money river': money leaves the sold sectors/stocks (left), passes through the market
-(centre) and flows into the bought ones (right). Stream width = rupees moved; drops flow along each
-stream, faster for bigger flows. Self-contained HTML + SVG + JavaScript, no outside libraries."""
+(centre) and flows into the bought ones (right).
+
+Stream width = rupees moved today. While the market is live, drops flow along each stream at a speed
+set by the last 30 minutes: a stream still receiving money flows fast, one that has stopped trickles.
+When the market is closed the river is a still picture of the last session.
+Self-contained HTML + SVG + JavaScript, no outside libraries."""
 from __future__ import annotations
 
 import json
 
 
-def river_items(df, label_col: str, value_col: str = "net_flow_cr", top: int = 8):
-    """Split a table into (outflows, inflows), each a list of [label, crores] with crores > 0."""
+def river_items(df, label_col: str, value_col: str = "net_flow_cr", top: int = 8, recent: dict | None = None):
+    """Split a table into (outflows, inflows): lists of [label, crores > 0, recent crores].
+
+    recent maps a label to its net flow over the last ~30 minutes; it is stored signed in the stream's
+    own direction (positive = money still moving the same way as today's total).
+    """
+    recent = recent or {}
     outs = df[df[value_col] < 0].nsmallest(top, value_col)
     ins = df[df[value_col] > 0].nlargest(top, value_col)
-    return ([[str(r[label_col]), round(-float(r[value_col]), 2)] for _, r in outs.iterrows()],
-            [[str(r[label_col]), round(float(r[value_col]), 2)] for _, r in ins.iterrows()])
+    return ([[str(r[label_col]), round(-float(r[value_col]), 2), round(-float(recent.get(r[label_col], 0.0)), 2)]
+             for _, r in outs.iterrows()],
+            [[str(r[label_col]), round(float(r[value_col]), 2), round(float(recent.get(r[label_col], 0.0)), 2)]
+             for _, r in ins.iterrows()])
 
 
-def money_river_html(outs: list, ins: list, net_cr: float, height: int = 460) -> str:
-    data = json.dumps({"outs": outs, "ins": ins, "net": round(float(net_cr), 2)}).replace("</", "<\\/")
+def money_river_html(outs: list, ins: list, net_cr: float, height: int = 460, live: bool = True,
+                     paused_note: str = "") -> str:
+    data = json.dumps({"outs": outs, "ins": ins, "net": round(float(net_cr), 2), "live": bool(live),
+                       "note": paused_note}).replace("</", "<\\/")
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 html,body{{margin:0;background:transparent;font-family:"Source Sans Pro",system-ui,sans-serif;color:#e8eaed}}
 svg{{width:100%;height:{height}px;display:block;overflow:visible}}
@@ -64,7 +77,7 @@ function side(items, left) {{
   let y = (H - total) / 2;
   const cTot = items.reduce((s, x) => s + x[1] * k, 0);
   let cy = (H - cTot) / 2;
-  items.forEach(([name, v]) => {{
+  items.forEach(([name, v, rec]) => {{
     const h = Math.max(2, v * k), slot = Math.max(h, MINSLOT), ym = y + slot / 2, cym = cy + h / 2;
     const xn = left ? XL : XR, x1 = left ? XL + NODE : XC + 14, x2 = left ? XC - 14 : XR;
     const y1 = left ? ym : cym, y2 = left ? cym : ym;
@@ -72,7 +85,10 @@ function side(items, left) {{
     const p = el("path", {{d, fill: "none", stroke: left ? "url(#gOut)" : "url(#gIn)", "stroke-width": h,
       "stroke-linecap": "butt"}}, gS);
     p.addEventListener("mousemove", ev => {{ tip.style.display = "block";
-      tip.innerHTML = (left ? "⬇ Out of <b>" : "⬆ Into <b>") + name + "</b>: " + fmt(v);
+      const nm = String(name).replace(/[&<>]/g, c => ({{"&": "&amp;", "<": "&lt;", ">": "&gt;"}}[c]));
+      tip.innerHTML = (left ? "⬇ Out of <b>" : "⬆ Into <b>") + nm + "</b> today: " + fmt(v) +
+        (D.live ? "<br>last 30 min: " + (rec >= 0 ? "still " + (left ? "leaving " : "arriving ") + fmt(rec)
+                                                 : "turned around " + fmt(Math.abs(rec))) : "");
       const r = svg.getBoundingClientRect(); tip.style.left = (ev.clientX - r.left + 12) + "px";
       tip.style.top = (ev.clientY - r.top + 12) + "px"; }});
     p.addEventListener("mouseleave", () => tip.style.display = "none");
@@ -81,7 +97,7 @@ function side(items, left) {{
     const t = el("text", {{x: tx, y: ym - 1, "text-anchor": anchor, class: "lbl"}}, gN); t.textContent = name;
     const a = el("text", {{x: tx, y: ym + 14, "text-anchor": anchor, class: "amt",
       fill: left ? "#ff8a87" : "#4dd0c4"}}, gN); a.textContent = (left ? "−" : "+") + fmt(v);
-    streams.push({{p, len: p.getTotalLength(), h, v, left}});
+    streams.push({{p, len: p.getTotalLength(), h, v, left, r: rec}});
     y += slot + GAP; cy += h;
   }});
 }}
@@ -104,9 +120,12 @@ if (!D.outs.length && !D.ins.length) {{
 
 // drops: more and faster for bigger streams
 const drops = [];
+const maxR = Math.max(0.01, ...streams.map(s => Math.max(0, s.r || 0)));
 streams.forEach(s => {{
   const n = Math.max(3, Math.min(26, Math.round(s.h / 3.2)));
-  const speed = 0.0016 + 0.0042 * Math.sqrt(s.v / maxV);
+  // live: speed = how fast money moved along this stream in the last 30 minutes
+  const now = Math.max(0, s.r || 0) / maxR;
+  const speed = 0.0004 + 0.0058 * Math.sqrt(now);
   for (let i = 0; i < n; i++) {{
     const r = 1.4 + Math.random() * Math.min(2.6, s.h / 10);
     const c = el("circle", {{r, fill: s.left ? "#ffb3b1" : "#a7f3ea", opacity: .9}}, gD);
@@ -114,6 +133,15 @@ streams.forEach(s => {{
   }}
 }});
 let last = performance.now();
+function place(d) {{
+  const pt = d.s.p.getPointAtLength(d.t * d.s.len);
+  d.c.setAttribute("cx", pt.x); d.c.setAttribute("cy", pt.y + d.off * (0.35 + 0.65 * Math.sin(Math.PI * d.t)));
+}}
+if (!D.live) {{                      // market closed: a still picture of the last session
+  drops.forEach(d => {{ d.t = 0.06 + Math.random() * 0.88; place(d); d.c.setAttribute("opacity", "0.55"); }});
+  const pn = el("text", {{x: XC, y: 36, "text-anchor": "middle", class: "cs"}}, gN);
+  pn.textContent = D.note || "⏸ Market closed · flows live 9:15–15:30";
+}}
 function tick(now) {{
   const dt = Math.min(50, now - last) / 16.67; last = now;
   for (const d of drops) {{
@@ -125,6 +153,6 @@ function tick(now) {{
   }}
   requestAnimationFrame(tick);
 }}
-requestAnimationFrame(tick);
+if (D.live) requestAnimationFrame(tick);
 let w0 = W; window.addEventListener("resize", () => {{ if (Math.abs(document.body.clientWidth - w0) > 60) location.reload(); }});
 </script></body></html>"""

@@ -25,8 +25,7 @@ from mfs.trade_plan import STATUS_ICON, add_plans
 from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
 from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
 from mfs.river import money_river_html, river_items
-from mfs.visuals import (radar_rows, sector_race_frames, sector_race_html, ticker_html, ticker_items,
-                         whale_radar_html)
+from mfs.visuals import sector_race_frames, sector_race_html, ticker_html, ticker_items
 from mfs.calls import (ENTRY_STATES, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
                        backtest_calls, backtest_stats, build_calls, scorecard)
 from mfs.news import NewsFeed, age_text
@@ -291,7 +290,6 @@ def heatmap(tbl: pd.DataFrame) -> go.Figure:
     return fig
 
 
-# ---------------------------------------------------------------- pages
 FLOW_CSS = """
 <style>
 .fl-mood{border-radius:16px;padding:16px 18px;margin:6px 0 12px;border:1px solid rgba(255,255,255,.1)}
@@ -317,6 +315,7 @@ FLOW_CSS = """
 .fl-sig{margin-left:4px;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.07)}
 .fl-val{font-weight:800;white-space:nowrap;flex:none}
 .fl-empty{opacity:.6;font-size:.85rem;padding:8px}
+.fl-ok{font-size:.72rem;color:#7fe3d8}
 .mf-stat small{font-size:.75rem;opacity:.85;font-weight:600}
 </style>
 """
@@ -361,8 +360,7 @@ def live_page() -> None:
     st.title("Where is the money flowing?")
     data_caption(data)
     st.markdown(CARD_CSS + FLOW_CSS, unsafe_allow_html=True)
-    feed = big_prints_feed(inds, limit=40)
-    all_prints = big_prints_feed(inds, limit=250)
+    all_prints = big_prints_feed(inds, limit=60)
     show_html(ticker_html(ticker_items(sig_feed, all_prints, limit=30)), height=44)
     e = htmllib.escape
 
@@ -392,106 +390,99 @@ def live_page() -> None:
     rc1.markdown("#### 🌊 Money river")
     river_of = rc2.radio("River of", ["Sectors", "Top stocks"], horizontal=True, key="river_of",
                          label_visibility="collapsed")
+    # live = market open now and the data is today's; drop speed then follows the last 30 minutes
+    now_ist = pd.Timestamp.now(tz=IST)
+    last_ts = max(i_.index[-1] for i_ in inds.values())
+    live = (now_ist.weekday() < 5 and dtime(9, 15) <= now_ist.time() <= dtime(15, 30)
+            and last_ts.date() == now_ist.date())
+    recent_sym = {}
+    for s_, i_ in inds.items():
+        sess_ = i_[[t.date() == i_.index[-1].date() for t in i_.index]]
+        win = sess_[sess_.index > sess_.index[-1] - pd.Timedelta(minutes=30)]
+        recent_sym[s_] = float(win["money_flow"].sum()) / 1e7 if len(win) else 0.0
     if river_of == "Sectors":
         sec = tbl.groupby("sector", as_index=False)["net_flow_cr"].sum()
-        outs, ins = river_items(sec, "sector", top=10)
+        recent_sec: dict[str, float] = {}
+        for s_, v_ in recent_sym.items():
+            recent_sec[sector_of(s_)] = recent_sec.get(sector_of(s_), 0.0) + v_
+        outs, ins = river_items(sec, "sector", top=10, recent=recent_sec)
     else:
-        outs, ins = river_items(tbl, "symbol", top=8)
-    show_html(money_river_html(outs, ins, net, height=440), height=450)
-    st.caption("Stream width = rupees moved · drops flow faster for bigger flows · hover a stream for its amount.")
+        outs, ins = river_items(tbl, "symbol", top=8, recent=recent_sym)
+    note = f"⏸ Market closed · showing {last_ts:%a %d %b} · flows live 9:15–15:30"
+    show_html(money_river_html(outs, ins, net, height=440, live=live, paused_note=note), height=450)
+    st.caption("Stream width = money moved today. " +
+               ("Drop speed = how fast money moved in the last 30 minutes: fast drops mean the flow is still "
+                "going, a trickle means it has stopped. Hover a stream for details." if live else
+                "The river flows live during market hours (9:15–15:30), with drop speed showing the last "
+                "30 minutes. Now it shows the last session as a still picture."))
 
-    # ---- where the big money is going
-    def flow_list(part: pd.DataFrame, inflow_side: bool) -> str:
+    # ---- heatmap
+    st.subheader("🗺️ Money-flow heatmap")
+    show_fig(heatmap(tbl), "treemap")
+    st.caption("Tile size = turnover, colour = money-flow score (green = being bought, red = being sold), "
+               "▲▼ = latest signal. Hover a tile for details.")
+
+    # ---- only the stocks worth watching: clear accumulation or distribution
+    def watch_list(part: pd.DataFrame, buying: bool) -> str:
         if part.empty:
             return '<div class="fl-empty">None right now</div>'
-        biggest = float(part["net_flow_cr"].abs().max()) or 1.0
         rows_html = []
         for _, r in part.iterrows():
-            w = abs(float(r["net_flow_cr"])) / biggest * 100
+            w = min(100.0, abs(float(r["score"])))
             chg_cls = "mf-pos" if r["change_pct"] >= 0 else "mf-neg"
+            flow_cls = "mf-pos" if r["net_flow_cr"] >= 0 else "mf-neg"
+            sig_side = str(r.get("signal_side") or "")
             sig = str(r.get("signal") or "—")
-            sig_html = "" if sig == "—" else f'<span class="fl-sig">{e(sig)}</span>'
+            agrees = (sig_side == "BUY" and buying) or (sig_side == "SELL" and not buying)
+            sig_html = "" if sig == "—" else (
+                f'<span class="fl-sig">{e(sig)}</span>' + (' <span class="fl-ok">✅ signal agrees</span>' if agrees else ""))
             rows_html.append(f"""
 <div class="fl-row">
   <div class="fl-top"><span class="fl-sym">{e(r['symbol'])}</span><span class="fl-sec">{e(r['sector'])}</span>
-    <span class="fl-val {'mf-pos' if inflow_side else 'mf-neg'}">{fmt_cr(r['net_flow_cr'])}</span></div>
-  <div class="fl-track"><div class="fl-fill {'in' if inflow_side else 'out'}" style="width:{w:.0f}%"></div></div>
-  <div class="fl-meta">₹{r['price']:,.2f} · <span class="{chg_cls}">{r['change_pct']:+.2f}%</span> · score {r['score']:+.0f} {sig_html}</div>
+    <span class="fl-val {'mf-pos' if buying else 'mf-neg'}">score {r['score']:+.0f}</span></div>
+  <div class="fl-track"><div class="fl-fill {'in' if buying else 'out'}" style="width:{w:.0f}%"></div></div>
+  <div class="fl-meta">₹{r['price']:,.2f} · <span class="{chg_cls}">{r['change_pct']:+.2f}%</span> ·
+    flow <span class="{flow_cls}">{fmt_cr(r['net_flow_cr'])}</span> · vol {r['rvol']:.1f}x {sig_html}</div>
 </div>""")
         return "".join(rows_html)
 
-    st.subheader("🐋 Where the big money is going")
+    acc_df = tbl[tbl["bias"] == "Accumulation"].sort_values("score", ascending=False)
+    dist_df = tbl[tbl["bias"] == "Distribution"].sort_values("score")
+    hidden = len(tbl) - len(acc_df) - len(dist_df)
+    st.subheader("👀 Stocks worth watching")
+    st.caption(f"Only stocks with a clear money-flow score: above +30 = accumulation (big money buying), below −30 "
+               f"= distribution (big money selling). {hidden} neutral stock{'s' if hidden != 1 else ''} hidden. "
+               "✅ = the latest BUY/SELL signal points the same way.")
     a, b = st.columns(2)
     with a:
-        st.markdown('<div class="fl-head in">⬆ Biggest inflows (buying)</div>' +
-                    flow_list(tbl[tbl["net_flow_cr"] > 0].nlargest(8, "net_flow_cr"), True),
-                    unsafe_allow_html=True)
+        st.markdown(f'<div class="fl-head in">🟢 Accumulation ({len(acc_df)}) · buying</div>' +
+                    watch_list(acc_df, True), unsafe_allow_html=True)
     with b:
-        st.markdown('<div class="fl-head out">⬇ Biggest outflows (selling)</div>' +
-                    flow_list(tbl[tbl["net_flow_cr"] < 0].nsmallest(8, "net_flow_cr"), False),
-                    unsafe_allow_html=True)
+        st.markdown(f'<div class="fl-head out">🔴 Distribution ({len(dist_df)}) · selling</div>' +
+                    watch_list(dist_df, False), unsafe_allow_html=True)
 
-    # ---- details in tabs
-    st.subheader("Details")
-    t_sig, t_all, t_tape = st.tabs([f"🔔 Signals today ({nb + ns})", "🗺️ Heatmap & all stocks",
-                                    f"🐋 Big orders ({int(tbl['big_prints'].sum())})"])
-    with t_sig:
-        st.caption("For entry, stop-loss and targets as cards, and calls you can still enter, open "
-                   "**📋 Trade calls** in the sidebar.")
-        b_col, s_col = st.columns(2)
-        for col, side, icon in [(b_col, "BUY", "🟢"), (s_col, "SELL", "🔴")]:
-            with col:
-                part = sig_feed[sig_feed["side"] == side].sort_values("time", ascending=False).head(15).copy()
-                st.markdown(f"**{icon} {side} signals: {int((sig_feed['side'] == side).sum())}**")
-                if part.empty:
-                    st.caption(f"No {side} signals in the latest session.")
-                else:
-                    part["time"] = part["time"].dt.strftime("%H:%M")
-                    part["strength"] = part["strength"].map({"Strong": "⭐", "Normal": ""})
-                    show_table(part[["time", "symbol", "strength", "entry", "stop", "target1", "target2",
-                                     "status"]], column_config={
-                        "time": "Time", "symbol": "Stock", "strength": " ",
-                        "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
-                        "stop": st.column_config.NumberColumn("SL", format="₹%.2f"),
-                        "target1": st.column_config.NumberColumn("T1", format="₹%.2f"),
-                        "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
-                        "status": "Result"})
-    with t_all:
-        show_fig(heatmap(tbl), "treemap")
-        view = tbl.sort_values("net_flow_cr", ascending=False).copy()
-        view["bias"] = view["bias"].map({"Accumulation": "🟢 Accumulation", "Distribution": "🔴 Distribution",
-                                         "Neutral": "⚪ Neutral"})
-        show_table(
-            view[["symbol", "sector", "net_flow_cr", "signal", "bias", "score", "price", "change_pct",
-                  "turnover_cr", "vwap_pos_pct", "rvol", "big_prints"]],
-            column_config={
-                "symbol": "Stock", "sector": "Sector", "bias": "Bias", "signal": "Latest signal",
-                "net_flow_cr": st.column_config.NumberColumn("Net flow (₹ Cr)", format="%+.1f"),
-                "score": st.column_config.NumberColumn("Score", format="%+.0f"),
-                "price": st.column_config.NumberColumn("Price", format="₹%.2f"),
-                "change_pct": st.column_config.NumberColumn("Chg %", format="%+.2f%%"),
-                "turnover_cr": st.column_config.NumberColumn("Turnover (Cr)", format="%.1f"),
-                "vwap_pos_pct": st.column_config.NumberColumn("vs VWAP", format="%+.2f%%"),
-                "rvol": st.column_config.NumberColumn("Rel. vol", format="%.2fx"),
-                "big_prints": st.column_config.NumberColumn("Big prints"),
-            },
-            height=460,
-        )
-    with t_tape:
-        show_html(whale_radar_html(radar_rows(all_prints), size=440), height=460)
-        st.caption("Radar: angle = time of day (9:15 at the top, clockwise), distance from the centre = how unusual "
-                   "the size was, dot size = rupee value. Green = buying, red = selling.")
-        if feed.empty:
-            st.caption("No big prints yet with the current threshold.")
-        else:
-            feed = feed.copy()
-            feed["time"] = feed["time"].dt.strftime("%H:%M")
-            feed["side"] = feed["side"].map({"Buy": "🟢 Buy", "Sell": "🔴 Sell", "Flat": "⚪ Flat"})
-            show_table(feed, column_config={
-                "value_cr": st.column_config.NumberColumn("Value (Cr)", format="%.2f"),
-                "rvol": st.column_config.NumberColumn("RVOL", format="%.1fx"),
-                "price": st.column_config.NumberColumn("Price", format="₹%.2f"),
-            })
+    # ---- today's signals
+    st.subheader(f"🔔 Signals today ({nb + ns})")
+    st.caption("For entry, stop-loss and targets as cards, and calls you can still enter, open "
+               "**📋 Trade calls** in the sidebar.")
+    b_col, s_col = st.columns(2)
+    for col, side, icon in [(b_col, "BUY", "🟢"), (s_col, "SELL", "🔴")]:
+        with col:
+            part = sig_feed[sig_feed["side"] == side].sort_values("time", ascending=False).head(15).copy()
+            st.markdown(f"**{icon} {side} signals: {int((sig_feed['side'] == side).sum())}**")
+            if part.empty:
+                st.caption(f"No {side} signals in the latest session.")
+            else:
+                part["time"] = part["time"].dt.strftime("%H:%M")
+                part["strength"] = part["strength"].map({"Strong": "⭐", "Normal": ""})
+                show_table(part[["time", "symbol", "strength", "entry", "stop", "target1", "target2",
+                                 "status"]], column_config={
+                    "time": "Time", "symbol": "Stock", "strength": " ",
+                    "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
+                    "stop": st.column_config.NumberColumn("SL", format="₹%.2f"),
+                    "target1": st.column_config.NumberColumn("T1", format="₹%.2f"),
+                    "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
+                    "status": "Result"})
 
     with st.expander("How to read this"):
         st.markdown(
