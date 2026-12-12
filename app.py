@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 from plotly.subplots import make_subplots
 
 from mfs import config
@@ -23,6 +24,9 @@ from mfs.simulation import BacktestConfig, backtest_order_blocks, equity_curve, 
 from mfs.trade_plan import STATUS_ICON, add_plans
 from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
 from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
+from mfs.river import money_river_html, river_items
+from mfs.visuals import (bubble_pond_html, bubble_rows, radar_rows, sector_race_frames, sector_race_html,
+                         ticker_html, ticker_items, whale_radar_html)
 from mfs.calls import (ENTRY_STATES, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
                        backtest_calls, backtest_stats, build_calls, scorecard)
 from mfs.news import NewsFeed, age_text
@@ -49,6 +53,17 @@ def show_fig(fig, key: str | None = None) -> None:
         st.plotly_chart(fig, width="stretch", key=key)
     except Exception:
         st.plotly_chart(fig, use_container_width=True, key=key)
+
+
+def show_html(page: str, height: int) -> None:
+    """Embed one of our own animated HTML pages (st.iframe on new Streamlit, components.html on old)."""
+    if hasattr(st, "iframe"):
+        try:
+            st.iframe(page, height=height)
+            return
+        except TypeError:
+            pass
+    components.html(page, height=height)
 
 
 def show_table(df: pd.DataFrame, **kwargs) -> None:
@@ -347,6 +362,8 @@ def live_page() -> None:
     data_caption(data)
     st.markdown(CARD_CSS + FLOW_CSS, unsafe_allow_html=True)
     feed = big_prints_feed(inds, limit=40)
+    all_prints = big_prints_feed(inds, limit=250)
+    show_html(ticker_html(ticker_items(sig_feed, all_prints, limit=30)), height=44)
     e = htmllib.escape
 
     # ---- market mood banner
@@ -369,6 +386,37 @@ def live_page() -> None:
   <div class="fl-split"><div style="width:{in_share:.1f}%"></div></div>
   <div class="fl-mood-foot">{in_share:.0f}% of the money is buying · {acc} stocks accumulating · {dist} distributing</div>
 </div>""", unsafe_allow_html=True)
+
+    # ---- the money river: money leaving (left) -> market -> money arriving (right)
+    rc1, rc2 = st.columns([3, 2])
+    rc1.markdown("#### 🌊 Money river")
+    river_of = rc2.radio("River of", ["Sectors", "Top stocks"], horizontal=True, key="river_of",
+                         label_visibility="collapsed")
+    if river_of == "Sectors":
+        sec = tbl.groupby("sector", as_index=False)["net_flow_cr"].sum()
+        outs, ins = river_items(sec, "sector", top=10)
+    else:
+        outs, ins = river_items(tbl, "symbol", top=8)
+    show_html(money_river_html(outs, ins, net, height=440), height=450)
+    st.caption("Stream width = rupees moved · drops flow faster for bigger flows · hover a stream for its amount.")
+
+    # ---- more live views
+    v_race, v_pond, v_radar = st.tabs(["🏁 Sector race", "🫧 Bubble pond", "🐋 Whale radar"])
+    with v_race:
+        frames = sector_race_frames(inds, sector_of)
+        n_rows = max(1, len(frames["series"]))
+        show_html(sector_race_html(frames), height=60 + n_rows * 33 + 20)
+        st.caption("Replays the latest session bar by bar: each sector's running net money flow. Drag the slider "
+                   "to jump to any time.")
+    with v_pond:
+        show_html(bubble_pond_html(bubble_rows(tbl), height=480), height=490)
+        st.caption("Each bubble is a stock: size = turnover, height and colour = money-flow score. Bubbles rise "
+                   "when money comes in and sink when it goes out. Hover for details.")
+    with v_radar:
+        show_html(whale_radar_html(radar_rows(all_prints), size=440), height=460)
+        st.caption("Every big order (big print) of the session. Angle = time of day (9:15 at the top, clockwise), "
+                   "distance from the centre = how unusual the size was, dot size = rupee value. "
+                   "Green = buying, red = selling.")
 
     top_in = tbl.loc[tbl["net_flow_cr"].idxmax()]
     top_out = tbl.loc[tbl["net_flow_cr"].idxmin()]
