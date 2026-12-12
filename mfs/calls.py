@@ -10,11 +10,29 @@ from datetime import time as dtime
 
 import pandas as pd
 
+from . import trade_plan
 from .news import fresh
+
+RANGE_FACTOR = 2.0   # a stock qualifies if its usual day range is at least this many times the minimum target
+
+
+def day_range(ind: pd.DataFrame, sessions: int = 5) -> float:
+    """Median high-low range (₹) of the stock's recent full sessions; inf when it can't be measured."""
+    if ind is None or not len(ind) or "high" not in ind or "low" not in ind:
+        return float("inf")
+    days = pd.Series([t.date() for t in ind.index], index=ind.index)
+    rng = (ind["high"].groupby(days.values).max() - ind["low"].groupby(days.values).min()).tail(sessions)
+    return float(rng.median()) if len(rng) else float("inf")
+
+
+def can_reach(ind: pd.DataFrame, min_target: float | None = None) -> bool:
+    """True if the stock usually moves enough in a day to reach a target of min_target rupees."""
+    t = trade_plan.MIN_TARGET_RS if min_target is None else float(min_target)
+    return t <= 0 or day_range(ind) >= RANGE_FACTOR * t
 
 CALL_COLS = ["time", "symbol", "side", "strength", "entry", "stop", "target1", "target2", "risk_pct",
              "status", "exit_price", "result_r", "reasons", "news_count", "headline", "headline_time",
-             "headline_link", "last_price", "move_r", "entry_state"]
+             "headline_link", "last_price", "move_r", "entry_state", "day_range"]
 
 # When is an open call still worth entering?
 READY_MAX_AGE_MIN = 45      # signal is at most this old
@@ -69,8 +87,11 @@ def entry_state(status: str, side: str, entry: float, stop: float, last_price: f
 
 def build_calls(analysed: dict[str, dict], session_date=None, max_price: float | None = 1000.0,
                 strong_only: bool = True, news: dict[str, list[dict]] | None = None,
-                now: pd.Timestamp | None = None) -> pd.DataFrame:
-    """analysed: {symbol: {"ind": DataFrame, "signals": signals-with-plans DataFrame}}."""
+                now: pd.Timestamp | None = None, min_target: float | None = None) -> pd.DataFrame:
+    """analysed: {symbol: {"ind": DataFrame, "signals": signals-with-plans DataFrame}}.
+
+    Only stocks that usually move enough in a day to reach the minimum target are included.
+    """
     if not analysed:
         return pd.DataFrame(columns=CALL_COLS)
     if session_date is None:
@@ -83,6 +104,9 @@ def build_calls(analysed: dict[str, dict], session_date=None, max_price: float |
         price = float(d["ind"]["close"].iloc[-1])
         if max_price and price >= max_price:
             continue
+        if not can_reach(d["ind"], min_target):
+            continue
+        rng = day_range(d["ind"])
         today = sigs[[t.date() == session_date for t in sigs["time"]]]
         if strong_only:
             today = today[today["strength"] == "Strong"]
@@ -101,6 +125,7 @@ def build_calls(analysed: dict[str, dict], session_date=None, max_price: float |
                 "headline_time": top["time"] if top else None,
                 "headline_link": top["link"] if top else "",
                 "last_price": price, "move_r": move, "entry_state": state,
+                "day_range": None if rng == float("inf") else round(rng, 2),
             })
     if not rows:
         return pd.DataFrame(columns=CALL_COLS)
@@ -127,7 +152,7 @@ def scorecard(calls: pd.DataFrame) -> dict:
 
 # ---------------------------------------------------------------- backtest
 def backtest_calls(analysed: dict[str, dict], max_price: float | None = 1000.0,
-                   strong_only: bool = True) -> pd.DataFrame:
+                   strong_only: bool = True, min_target: float | None = None) -> pd.DataFrame:
     """Every call in every loaded session (same rules as the live calls), oldest first.
 
     Adds a `date` column. Brokerage, taxes and slippage are not included.
@@ -137,7 +162,8 @@ def backtest_calls(analysed: dict[str, dict], max_price: float | None = 1000.0,
     days = sorted({t.date() for d in analysed.values() for t in d["ind"].index})
     parts = []
     for day in days:
-        c = build_calls(analysed, session_date=day, max_price=max_price, strong_only=strong_only)
+        c = build_calls(analysed, session_date=day, max_price=max_price, strong_only=strong_only,
+                        min_target=min_target)
         if not c.empty:
             parts.append(c.assign(date=day))
     if not parts:

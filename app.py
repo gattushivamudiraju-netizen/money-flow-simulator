@@ -26,7 +26,7 @@ from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
 from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
 from mfs.river import money_river_html, river_items
 from mfs.visuals import sector_race_frames, sector_race_html, ticker_html, ticker_items
-from mfs.calls import (ENTRY_STATES, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
+from mfs.calls import (ENTRY_STATES, can_reach, day_range, entry_state, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
                        backtest_calls, backtest_stats, build_calls, scorecard)
 from mfs.news import NewsFeed, age_text
 
@@ -214,6 +214,11 @@ if period != period_raw:
 sectors = st.sidebar.multiselect("Sectors", list(SECTORS), default=list(SECTORS))
 symbols = [s for sec in sectors for s in SECTORS[sec]]
 spike = st.sidebar.slider("Big print = volume above (x normal)", 2.0, 10.0, 3.0, 0.5)
+import mfs.trade_plan as _tp  # noqa: E402
+_tp.MIN_TARGET_RS = float(st.sidebar.number_input(
+    "🎯 Minimum target T1 (₹)", min_value=0.0, max_value=200.0, value=float(_tp._env_min_target()), step=0.5,
+    help="T1 is at least this many rupees from the entry (T2 = twice that). The stop-loss stays the same, so "
+         "bigger targets win more per trade but are reached less often. Check the Backtest tab. 0 = plain 1R/2R."))
 
 with st.sidebar.expander("Order block settings"):
     ob_lookback = st.slider("Structure lookback (bars)", 3, 30, 10)
@@ -316,6 +321,7 @@ FLOW_CSS = """
 .fl-val{font-weight:800;white-space:nowrap;flex:none}
 .fl-empty{opacity:.6;font-size:.85rem;padding:8px}
 .fl-ok{font-size:.72rem;color:#7fe3d8}
+.fl-plan{border-color:rgba(255,255,255,.14);background:rgba(255,255,255,.04)}
 .mf-stat small{font-size:.75rem;opacity:.85;font-weight:600}
 </style>
 """
@@ -327,6 +333,7 @@ def live_page() -> None:
         st.warning("No data returned. Check your internet connection and try again.")
         return
     inds, rows, sig_rows = {}, [], []
+    now_ts = pd.Timestamp.now(tz=IST)
     for sym, df in data.items():
         ind = add_indicators(df, spike_mult=spike)
         inds[sym] = ind
@@ -341,6 +348,13 @@ def live_page() -> None:
             row["signal"] = f"{'🟢' if last['side'] == 'BUY' else '🔴'} {last['side']}" \
                             f"{' (Strong)' if last['strength'] == 'Strong' else ''} · {last['time']:%H:%M}"
             row["signal_side"] = last["side"]
+            if last.get("entry") is not None and not pd.isna(last.get("entry")):
+                state_, move_ = entry_state(last["status"], last["side"], last["entry"], last["stop"],
+                                            float(ind["close"].iloc[-1]), last["time"], now_ts)
+                row.update(plan_entry=float(last["entry"]), plan_stop=float(last["stop"]),
+                           plan_t1=float(last["target1"]), plan_t2=float(last["target2"]),
+                           plan_risk=float(last["risk_pct"]), plan_status=str(last["status"]),
+                           plan_state=state_, plan_move=move_)
         else:
             row["signal"], row["signal_side"] = "—", ""
         rows.append(row)
@@ -436,23 +450,63 @@ def live_page() -> None:
             agrees = (sig_side == "BUY" and buying) or (sig_side == "SELL" and not buying)
             sig_html = "" if sig == "—" else (
                 f'<span class="fl-sig">{e(sig)}</span>' + (' <span class="fl-ok">✅ signal agrees</span>' if agrees else ""))
+            plan_html = ""
+            if agrees and pd.notna(r.get("plan_entry")):
+                state = str(r.get("plan_state") or "")
+                mv = r.get("plan_move")
+                mv_txt = "" if mv is None or pd.isna(mv) else f" · {mv:+.1f}R {'in favour' if mv >= 0 else 'against'}"
+                if state == "ready":
+                    banner = (f'<div class="mf-ready">🟢 READY TO ENTER · {"buy" if buying else "sell"} near '
+                              f'₹{r["plan_entry"]:,.2f}</div>')
+                elif state in ENTRY_STATES and ENTRY_STATES[state]:
+                    banner = f'<div class="mf-state">{e(ENTRY_STATES[state])}</div>'
+                else:
+                    res = str(r.get("plan_status") or "")
+                    banner = f'<div class="mf-state">{e(STATUS_ICON.get(res, ""))} trade {e(res)}</div>'
+                plan_html = f"""{banner}
+  <div class="mf-price"><span class="lbl">Now</span><span class="ltp">₹{r['price']:,.2f}</span>
+    <span class="{'mf-pos' if (mv is not None and not pd.isna(mv) and mv >= 0) else 'mf-neg'}">{r['price'] - r['plan_entry']:+,.2f} vs entry{mv_txt}</span></div>
+  <div class="mf-levels">
+    <div class="mf-lv sl"><div class="k">🛑 SL (exit)</div><div class="v">₹{r['plan_stop']:,.2f}</div></div>
+    <div class="mf-lv en"><div class="k">Entry</div><div class="v">₹{r['plan_entry']:,.2f}</div></div>
+    <div class="mf-lv t"><div class="k">🎯 T1</div><div class="v">₹{r['plan_t1']:,.2f}</div></div>
+    <div class="mf-lv t"><div class="k">🎯 T2</div><div class="v">₹{r['plan_t2']:,.2f}</div></div>
+  </div>
+  <div class="fl-meta">Risk {r['plan_risk']:.2f}% · exit at SL, at T2 or 15:20 · after T1 move SL to entry</div>"""
             rows_html.append(f"""
-<div class="fl-row">
+<div class="fl-row{' fl-plan' if plan_html else ''}">
   <div class="fl-top"><span class="fl-sym">{e(r['symbol'])}</span><span class="fl-sec">{e(r['sector'])}</span>
     <span class="fl-val {'mf-pos' if buying else 'mf-neg'}">score {r['score']:+.0f}</span></div>
   <div class="fl-track"><div class="fl-fill {'in' if buying else 'out'}" style="width:{w:.0f}%"></div></div>
   <div class="fl-meta">₹{r['price']:,.2f} · <span class="{chg_cls}">{r['change_pct']:+.2f}%</span> ·
-    flow <span class="{flow_cls}">{fmt_cr(r['net_flow_cr'])}</span> · vol {r['rvol']:.1f}x {sig_html}</div>
+    flow <span class="{flow_cls}">{fmt_cr(r['net_flow_cr'])}</span> · vol {r['rvol']:.1f}x ·
+    moves ~₹{r['day_rng']:,.1f}/day {sig_html}</div>{plan_html}
 </div>""")
         return "".join(rows_html)
 
-    acc_df = tbl[tbl["bias"] == "Accumulation"].sort_values("score", ascending=False)
-    dist_df = tbl[tbl["bias"] == "Distribution"].sort_values("score")
-    hidden = len(tbl) - len(acc_df) - len(dist_df)
+    def rank(part: pd.DataFrame, side: str) -> pd.DataFrame:
+        if part.empty:
+            return part
+        st_col = part["plan_state"] if "plan_state" in part else pd.Series("", index=part.index)
+        agree = part["signal_side"] == side
+        return part.assign(_r=(agree & (st_col == "ready")).astype(int), _a=agree.astype(int),
+                           _s=part["score"].abs()).sort_values(["_r", "_a", "_s"], ascending=False)
+
+    able = tbl["symbol"].map(lambda s_: can_reach(inds[s_]))
+    tbl = tbl.assign(day_rng=tbl["symbol"].map(lambda s_: day_range(inds[s_])))
+    acc_all = tbl[tbl["bias"] == "Accumulation"]
+    dist_all = tbl[tbl["bias"] == "Distribution"]
+    acc_df = rank(acc_all[able.loc[acc_all.index]], "BUY")
+    dist_df = rank(dist_all[able.loc[dist_all.index]], "SELL")
+    small = len(acc_all) + len(dist_all) - len(acc_df) - len(dist_df)
+    hidden = len(tbl) - len(acc_all) - len(dist_all)
     st.subheader("👀 Stocks worth watching")
     st.caption(f"Only stocks with a clear money-flow score: above +30 = accumulation (big money buying), below −30 "
-               f"= distribution (big money selling). {hidden} neutral stock{'s' if hidden != 1 else ''} hidden. "
-               "✅ = the latest BUY/SELL signal points the same way.")
+               f"= distribution (big money selling). {hidden} neutral stock{'s' if hidden != 1 else ''} hidden"
+               + (f", and {small} that usually move less than ₹{2 * _tp.MIN_TARGET_RS:,.0f} a day (too small for "
+                  f"a ₹{_tp.MIN_TARGET_RS:,.0f} target)" if small and _tp.MIN_TARGET_RS > 0 else "") + ". "
+               "✅ = the latest BUY/SELL signal points the same way; those show the trade plan (entry, stop-loss, "
+               "targets, current price) and whether you can still enter. Ready-to-enter stocks are listed first.")
     a, b = st.columns(2)
     with a:
         st.markdown(f'<div class="fl-head in">🟢 Accumulation ({len(acc_df)}) · buying</div>' +
@@ -927,7 +981,7 @@ def call_card_html(c, last_price, now) -> str:
   <div class="mf-lv t"><div class="k">🎯 T1</div><div class="v">₹{c['target1']:,.2f}</div></div>
   <div class="mf-lv t"><div class="k">🎯 T2</div><div class="v">₹{c['target2']:,.2f}</div></div>
 </div>
-<div class="mf-meta">Risk {c['risk_pct']:.2f}%{f" · closed at ₹{price:,.2f}" if done else ""}</div>
+<div class="mf-meta">Risk {c['risk_pct']:.2f}%{f" · usually moves ~₹{c['day_range']:,.1f}/day" if pd.notna(c.get('day_range')) else ""}{f" · closed at ₹{price:,.2f}" if done else ""}</div>
 <div class="mf-why">Why: {e(str(c['reasons']))}</div>
 {news_html}
 """

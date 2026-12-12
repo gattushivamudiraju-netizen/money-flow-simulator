@@ -87,3 +87,20 @@ def test_build_calls_has_live_price_and_state():
     c = build_calls(data, now=pd.Timestamp("2026-12-11 15:10", tz=IST))
     assert c["last_price"].iloc[0] == 100.1 and round(c["move_r"].iloc[0], 2) == 0.1
     assert c["entry_state"].iloc[0] == "ready"
+
+
+def test_only_stocks_that_can_reach_the_target():
+    from mfs.calls import can_reach, day_range
+    idx = pd.date_range("2026-12-10 09:15", periods=4, freq="5min", tz=IST).append(
+        pd.date_range("2026-12-11 09:15", periods=4, freq="5min", tz=IST))
+    mover = pd.DataFrame({"high": [110, 112, 111, 109, 120, 121, 119, 118], "low": [100] * 4 + [108] * 4,
+                          "close": [105] * 8}, index=idx)
+    small = mover.assign(high=mover["high"] - mover["high"] + 101, low=100.0)
+    assert day_range(mover) == 12.5 and day_range(small) == 1.0
+    assert can_reach(mover, 5) and not can_reach(small, 5) and can_reach(small, 0)
+    sig_ = dict(sig("2026-12-11 09:25"), idx=2)
+    data = {"MOVER": {"ind": mover, "signals": pd.DataFrame([sig_])},
+            "SMALL": {"ind": small, "signals": pd.DataFrame([sig_])}}
+    c = build_calls(data, min_target=5)
+    assert list(c["symbol"]) == ["MOVER"] and c["day_range"].iloc[0] == 12.5
+    assert set(build_calls(data, min_target=0)["symbol"]) == {"MOVER", "SMALL"}

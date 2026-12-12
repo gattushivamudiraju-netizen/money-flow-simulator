@@ -21,12 +21,13 @@ from typing import Callable
 import pandas as pd
 
 from .alerting import closed_bars
-from .calls import (ENTRY_STATES, READY_MAX_AGE_MIN, backtest_by_day, backtest_calls, backtest_stats,
+from .calls import (ENTRY_STATES, can_reach, READY_MAX_AGE_MIN, backtest_by_day, backtest_calls, backtest_stats,
                     build_calls, scorecard, sparkline)
 from .news import NewsFeed, age_text
 from .order_blocks import detect_order_blocks
 from .providers import get_provider
 from .signals import add_indicators, summarize
+from . import trade_plan
 from .trade_plan import STATUS_ICON, add_plans, plan_text
 from .trade_signals import SignalConfig, generate_signals
 from .universe import ALERT_SYMBOLS, sector_of
@@ -101,6 +102,11 @@ def call_card(c: dict, now: pd.Timestamp) -> str:
         link = f' <a href="{html.escape(c["headline_link"])}">read</a>' if c.get("headline_link") else ""
         lines.append(f"📰 {html.escape(c['headline'])} <i>({age_text(c['headline_time'], now)})</i>{link}")
     return "\n".join(lines)
+
+
+def _move_note() -> str:
+    m = trade_plan.MIN_TARGET_RS
+    return f" · targets ≥ ₹{m:,.0f}, only stocks that move ≥ ₹{2 * m:,.0f}/day" if m > 0 else ""
 
 
 def market_open(now: pd.Timestamp) -> bool:
@@ -193,7 +199,7 @@ class Scanner:
         which = {"BUY": "BUY calls", "SELL": "SELL calls"}.get(side, "Calls")
         wr = "—" if sc["win_rate"] is None else f"{sc['win_rate']:.0f}%"
         lines = [f"📋 <b>{which}</b> · {day:%a %d %b}",
-                 f"<i>Strong signals · stocks under ₹{self.max_price:,.0f} · updated {now:%H:%M}</i>",
+                 f"<i>Strong signals · stocks under ₹{self.max_price:,.0f}{_move_note()} · updated {now:%H:%M}</i>",
                  "",
                  f"<b>{sc['calls']} calls</b> · ⏳ {sc['open']} open · 🎯 {sc['targets']} target · "
                  f"🛑 {sc['stops']} stop",
@@ -231,7 +237,7 @@ class Scanner:
         buttons = {"inline_keyboard": [[_btn("🔄 Refresh", "rd"), _btn("📋 All calls", "c:ALL")]]}
         lines = [f"🟢 <b>Ready to enter</b> · {now:%a %d %b %H:%M}",
                  f"<i>Strong calls from the last {READY_MAX_AGE_MIN} min, price still near the entry, "
-                 f"stocks under ₹{self.max_price:,.0f}</i>", ""]
+                 f"stocks under ₹{self.max_price:,.0f}{_move_note()}</i>", ""]
         if not live:
             lines.append("🌙 Market closed. Ready calls show here between 9:15 and 15:20 IST.")
             lines.append("Tap 📋 All calls to see the last session.")
@@ -337,7 +343,7 @@ class Scanner:
             if s.empty:
                 continue
             price = float(d["ind"]["close"].iloc[-1])
-            if price >= self.max_price:
+            if price >= self.max_price or not can_reach(d["ind"]):
                 continue
             s = s[[t.date() == last_day for t in s["time"]]]
             if since is not None:

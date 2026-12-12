@@ -7,7 +7,10 @@ Rules (BUY; SELL is the mirror image):
              - otherwise: below the lowest low of the signal candle and the 3 before it
            minus a small ATR buffer. The stop is kept between 0.5 and 3 ATR from entry
            so it is neither too tight nor too wide.
-  Targets  T1 = entry + 1 x risk, T2 = entry + 2 x risk   (risk = entry - stop)
+  Targets  T1 = entry + the larger of (1 x risk) and the minimum target (₹, default 5)
+           T2 = entry + 2 x that distance                      (risk = entry - stop)
+           The stop-loss does not move, so a bigger minimum target means bigger wins that are
+           reached less often. Set TARGET_MIN_RS (or the dashboard sidebar) to 0 for plain 1R / 2R.
   Exit     at the stop, at T2, or at the time exit (15:20 IST) if neither is hit.
            After T1 is hit, the plan suggests moving the stop to entry (break-even).
 
@@ -18,6 +21,7 @@ These are simulation levels for study, not trading advice.
 """
 from __future__ import annotations
 
+import os
 from datetime import time as dtime
 
 import numpy as np
@@ -26,6 +30,16 @@ import pandas as pd
 from .order_blocks import OrderBlock, atr
 
 TIME_EXIT = dtime(15, 20)
+
+
+def _env_min_target() -> float:
+    try:
+        return max(0.0, float(os.environ.get("TARGET_MIN_RS", "5")))
+    except ValueError:
+        return 5.0
+
+
+MIN_TARGET_RS = _env_min_target()      # smallest T1 distance in rupees; the dashboard may change it
 PLAN_COLS = ["entry", "stop", "target1", "target2", "risk_pct", "status", "exit_price", "exit_time", "result_r"]
 
 
@@ -45,7 +59,8 @@ def _ob_level(blocks: list[OrderBlock], times, k: int, side: str) -> float | Non
 
 
 def plan_for(ind: pd.DataFrame, k: int, side: str, blocks: list[OrderBlock] | None = None,
-             buffer_atr: float = 0.1, min_atr: float = 0.5, max_atr: float = 3.0) -> dict:
+             buffer_atr: float = 0.1, min_atr: float = 0.5, max_atr: float = 3.0,
+             min_target: float | None = None) -> dict:
     """Trade plan for a signal on bar k (index position in ind)."""
     o, h, low, c = (ind[x].to_numpy(float) for x in ("open", "high", "low", "close"))
     a = atr(ind).to_numpy(float)
@@ -61,7 +76,8 @@ def plan_for(ind: pd.DataFrame, k: int, side: str, blocks: list[OrderBlock] | No
     risk = min(max(risk, min_atr * unit), max_atr * unit)
     stop = entry - risk if side == "BUY" else entry + risk
     sign = 1 if side == "BUY" else -1
-    t1, t2 = entry + sign * risk, entry + sign * 2 * risk
+    reach = max(risk, MIN_TARGET_RS if min_target is None else max(0.0, float(min_target)))
+    t1, t2 = entry + sign * reach, entry + sign * 2 * reach
 
     status, exit_price, exit_time, result_r = "open", None, None, None
     day = times[k].date()
@@ -101,14 +117,15 @@ def plan_for(ind: pd.DataFrame, k: int, side: str, blocks: list[OrderBlock] | No
     }
 
 
-def add_plans(ind: pd.DataFrame, signals: pd.DataFrame, blocks: list[OrderBlock] | None = None) -> pd.DataFrame:
+def add_plans(ind: pd.DataFrame, signals: pd.DataFrame, blocks: list[OrderBlock] | None = None,
+              min_target: float | None = None) -> pd.DataFrame:
     """Return signals with plan columns added."""
     if signals is None or signals.empty:
         out = signals.copy() if signals is not None else pd.DataFrame()
         for col in PLAN_COLS:
             out[col] = pd.Series(dtype=object)
         return out
-    plans = [plan_for(ind, int(r["idx"]), r["side"], blocks) for _, r in signals.iterrows()]
+    plans = [plan_for(ind, int(r["idx"]), r["side"], blocks, min_target=min_target) for _, r in signals.iterrows()]
     return pd.concat([signals.reset_index(drop=True), pd.DataFrame(plans)], axis=1)
 
 
