@@ -4,7 +4,7 @@ primaryColor = "#26a69a"
 
 [server]
 headless = true
-runOnSave = true
+runOnSave = false
 
 [browser]
 gatherUsageStats = false

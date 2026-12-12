@@ -237,6 +237,11 @@ sig_cfg = SignalConfig(min_rvol=sig_rvol, cooldown=sig_cool, use_order_blocks=si
 
 refresh = st.sidebar.selectbox("Auto refresh (live pages)", [0, 60, 120, 300], index=2,
                                format_func=lambda s: "Off" if s == 0 else f"Every {s}s")
+_now = pd.Timestamp.now(tz=IST)
+_market_hours = _now.weekday() < 5 and dtime(9, 10) <= _now.time() <= dtime(15, 35)
+if refresh and not _market_hours:
+    refresh = 0                      # nothing new to fetch while the market is closed: don't restart the page
+    st.sidebar.caption("⏸ Auto refresh is paused while the market is closed. It restarts by itself at 9:15.")
 st.sidebar.caption(f"Data: {provider.name}. Quotes may be delayed. For learning and research only, not investment advice.")
 
 if not symbols:

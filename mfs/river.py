@@ -104,12 +104,15 @@ svg{width:100%;height:__H__px;display:block;overflow:visible}
 <script>
 const D = __DATA__;
 const H = __H__, PAD = 34, GAP = 8, NODE = 10, MINSLOT = 28;
-const W = Math.max(320, Math.round(document.body.clientWidth || 1000));
-const XL = Math.round(Math.min(210, Math.max(96, W * 0.2))), XR = W - XL, XC = W / 2;
+let W, XL, XR, XC;
+function geom() {                                  // fit the drawing to the current width
+  W = Math.max(320, Math.round(document.body.clientWidth || 1000));
+  XL = Math.round(Math.min(210, Math.max(96, W * 0.2))); XR = W - XL; XC = W / 2;
+}
+geom();
 const NS = "http://www.w3.org/2000/svg";
 const svg = document.getElementById("r"), gS = document.getElementById("streams"),
       gD = document.getElementById("drops"), gN = document.getElementById("nodes"), tip = document.getElementById("tip");
-svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
 const el = (t, a, p) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]);
   p.appendChild(e); return e; };
 const esc = s => String(s).replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"}[c]));
@@ -125,7 +128,10 @@ function place(d) {
   d.c.setAttribute("opacity", (0.25 + 0.7 * Math.min(1, d.t * 6, (1 - d.t) * 6)).toFixed(2));
 }
 
+let curF = null, curLabel = "";
 function draw(F, label) {
+  curF = F; curLabel = label;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   gS.innerHTML = ""; gD.innerHTML = ""; gN.innerHTML = ""; streams = []; drops = [];
   const avail = H - 2 * PAD, sO = sum(F.outs), sI = sum(F.ins);
   const fits = (items, kk) => items.reduce((t, x) => t + Math.max(x[1] * kk, MINSLOT), 0)
@@ -236,8 +242,11 @@ slider.oninput = () => {
 
 draw({outs: D.outs, ins: D.ins, net: D.net}, "");
 if (D.live) startMoving();
-const w0 = W;
-window.addEventListener("resize", () => { if (Math.abs(document.body.clientWidth - w0) > 60) location.reload(); });
+let rz = null;                                     // resize: redraw in place, never reload the page
+window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => {
+  const w = Math.max(320, Math.round(document.body.clientWidth || 1000));
+  if (Math.abs(w - W) > 40 && curF) { geom(); draw(curF, curLabel); }
+}, 200); });
 </script></body></html>"""
 
 
