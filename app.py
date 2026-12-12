@@ -277,6 +277,36 @@ def heatmap(tbl: pd.DataFrame) -> go.Figure:
 
 
 # ---------------------------------------------------------------- pages
+FLOW_CSS = """
+<style>
+.fl-mood{border-radius:16px;padding:16px 18px;margin:6px 0 12px;border:1px solid rgba(255,255,255,.1)}
+.fl-mood.in{background:linear-gradient(135deg,rgba(38,166,154,.22),rgba(38,166,154,.05))}
+.fl-mood.out{background:linear-gradient(135deg,rgba(239,83,80,.22),rgba(239,83,80,.05))}
+.fl-mood-top{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.fl-mood-k{font-weight:700;font-size:.95rem;opacity:.9}
+.fl-mood-v{font-size:2.1rem;font-weight:800;line-height:1.15}
+.fl-mood-side{text-align:right;font-size:.9rem;opacity:.85;line-height:1.5}
+.fl-split{height:10px;border-radius:6px;background:rgba(239,83,80,.65);overflow:hidden;margin-top:12px}
+.fl-split div{height:100%;background:#26a69a}
+.fl-mood-foot{font-size:.82rem;opacity:.75;margin-top:6px}
+.fl-head{font-weight:800;padding:8px 12px;border-radius:10px;margin-bottom:6px}
+.fl-head.in{background:rgba(38,166,154,.15);color:#4dd0c4}.fl-head.out{background:rgba(239,83,80,.14);color:#ff7b78}
+.fl-row{padding:9px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.06);
+  background:rgba(255,255,255,.025);margin-bottom:6px}
+.fl-top{display:flex;align-items:baseline;gap:8px}
+.fl-sym{font-weight:800}.fl-sec{font-size:.72rem;opacity:.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fl-top .fl-val{margin-left:auto}
+.fl-track{height:7px;border-radius:5px;background:rgba(255,255,255,.06);overflow:hidden;margin-top:6px}
+.fl-fill{height:100%;border-radius:5px}.fl-fill.in{background:#26a69a}.fl-fill.out{background:#ef5350}
+.fl-meta{font-size:.74rem;opacity:.8;margin-top:4px;line-height:1.35}
+.fl-sig{margin-left:4px;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.07)}
+.fl-val{font-weight:800;white-space:nowrap;flex:none}
+.fl-empty{opacity:.6;font-size:.85rem;padding:8px}
+.mf-stat small{font-size:.75rem;opacity:.85;font-weight:600}
+</style>
+"""
+
+
 def live_page() -> None:
     data = load(symbols, interval, period)
     if not data:
@@ -315,86 +345,141 @@ def live_page() -> None:
 
     st.title("Where is the money flowing?")
     data_caption(data)
+    st.markdown(CARD_CSS + FLOW_CSS, unsafe_allow_html=True)
     feed = big_prints_feed(inds, limit=40)
+    e = htmllib.escape
+
+    # ---- market mood banner
+    net = float(tbl["net_flow_cr"].sum())
+    inflow = float(tbl.loc[tbl["net_flow_cr"] > 0, "net_flow_cr"].sum())
+    outflow = float(-tbl.loc[tbl["net_flow_cr"] < 0, "net_flow_cr"].sum())
+    acc = int((tbl["bias"] == "Accumulation").sum())
+    dist = int((tbl["bias"] == "Distribution").sum())
+    in_share = 50.0 if inflow + outflow == 0 else inflow / (inflow + outflow) * 100
+    mood_in = net >= 0
+    nb = int((sig_feed["side"] == "BUY").sum())
+    ns = int((sig_feed["side"] == "SELL").sum())
+    st.markdown(f"""
+<div class="fl-mood {'in' if mood_in else 'out'}">
+  <div class="fl-mood-top">
+    <div><div class="fl-mood-k">{'🟢 Money flowing IN' if mood_in else '🔴 Money flowing OUT'}</div>
+      <div class="fl-mood-v">{fmt_cr(net)}</div></div>
+    <div class="fl-mood-side">⬆ In {fmt_cr(inflow)}<br>⬇ Out {fmt_cr(outflow)}</div>
+  </div>
+  <div class="fl-split"><div style="width:{in_share:.1f}%"></div></div>
+  <div class="fl-mood-foot">{in_share:.0f}% of the money is buying · {acc} stocks accumulating · {dist} distributing</div>
+</div>""", unsafe_allow_html=True)
+
     top_in = tbl.loc[tbl["net_flow_cr"].idxmax()]
     top_out = tbl.loc[tbl["net_flow_cr"].idxmin()]
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("Net money flow", fmt_cr(tbl["net_flow_cr"].sum()))
-    k2.metric("Accumulation / Distribution", f"{(tbl['bias'] == 'Accumulation').sum()} / "
-                                              f"{(tbl['bias'] == 'Distribution').sum()}")
-    k3.metric("Top inflow", top_in["symbol"], fmt_cr(top_in["net_flow_cr"]))
-    k4.metric("Top outflow", top_out["symbol"], fmt_cr(top_out["net_flow_cr"]))
-    k5.metric("Big prints today", int(tbl["big_prints"].sum()))
+    st.markdown('<div class="mf-strip">' + "".join([
+        _stat("Top inflow", f"{e(top_in['symbol'])} <small>{fmt_cr(top_in['net_flow_cr'])}</small>", "mf-pos"),
+        _stat("Top outflow", f"{e(top_out['symbol'])} <small>{fmt_cr(top_out['net_flow_cr'])}</small>", "mf-neg"),
+        _stat("🐋 Big prints", int(tbl["big_prints"].sum())),
+        _stat("🟢 BUY signals", nb, "mf-pos"), _stat("🔴 SELL signals", ns, "mf-neg"),
+    ]) + "</div>", unsafe_allow_html=True)
 
-    st.subheader("🔔 Latest BUY / SELL signals")
-    b_col, s_col = st.columns(2)
-    for col, side, icon in [(b_col, "BUY", "🟢"), (s_col, "SELL", "🔴")]:
-        with col:
-            part = sig_feed[sig_feed["side"] == side].sort_values("time", ascending=False).head(12).copy()
-            st.markdown(f"**{icon} {side} signals today: {int((sig_feed['side'] == side).sum())}**")
-            if part.empty:
-                st.caption(f"No {side} signals in the latest session.")
-            else:
-                part["time"] = part["time"].dt.strftime("%H:%M")
-                part["strength"] = part["strength"].map({"Strong": "⭐ Strong", "Normal": "Normal"})
-                show_table(part.drop(columns=["side"]), column_config={
-                    "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
-                    "stop": st.column_config.NumberColumn("Stop-loss", format="₹%.2f"),
-                    "target1": st.column_config.NumberColumn("T1", format="₹%.2f"),
-                    "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
-                    "status": "Result",
-                    "why": st.column_config.TextColumn("Why", width="large"),
-                })
-
-    st.caption("Entry = signal candle close · SL below support (above resistance for SELL) · "
-               "T1 = 1× risk, T2 = 2× risk · exit at SL, T2 or 15:20 · after T1 move SL to entry. "
-               "Simulation levels, not advice.")
-
+    # ---- the flow picture first
     left, right = st.columns([3, 2])
     with left:
         show_fig(heatmap(tbl), "treemap")
     with right:
         grp = tbl.groupby("sector", as_index=False)["net_flow_cr"].sum().sort_values("net_flow_cr")
-        fig = go.Figure(go.Bar(x=grp["net_flow_cr"], y=grp["sector"], orientation="h",
+        labels = [f"{sec}  {v:+,.0f}" for sec, v in zip(grp["sector"], grp["net_flow_cr"])]
+        fig = go.Figure(go.Bar(x=grp["net_flow_cr"], y=labels, orientation="h",
                                marker_color=np.where(grp["net_flow_cr"] >= 0, GREEN, RED),
-                               hovertemplate="%{y}: ₹%{x:,.2f} Cr<extra></extra>"))
-        fig.update_layout(height=520, margin=dict(l=0, r=0, t=30, b=0), title="Net flow by sector (₹ Cr)")
+                               hovertemplate="%{y} Cr<extra></extra>"))
+        fig.update_layout(height=520, margin=dict(l=0, r=10, t=30, b=0), title="Net flow by sector (₹ Cr)")
         show_fig(fig, "sectors")
 
-    st.subheader("Stocks ranked by net money flow")
-    view = tbl.sort_values("net_flow_cr", ascending=False).copy()
-    view["bias"] = view["bias"].map({"Accumulation": "🟢 Accumulation", "Distribution": "🔴 Distribution",
-                                     "Neutral": "⚪ Neutral"})
-    show_table(
-        view[["symbol", "sector", "signal", "bias", "score", "price", "change_pct", "net_flow_cr", "turnover_cr",
-              "vwap_pos_pct", "rvol", "big_prints", "big_print_flow_cr"]],
-        column_config={
-            "symbol": "Stock", "sector": "Sector", "bias": "Bias", "signal": "Latest signal",
-            "score": st.column_config.NumberColumn("Score", format="%.0f"),
-            "price": st.column_config.NumberColumn("Price", format="₹%.2f"),
-            "change_pct": st.column_config.NumberColumn("Chg %", format="%.2f%%"),
-            "net_flow_cr": st.column_config.NumberColumn("Net flow (Cr)", format="%.2f"),
-            "turnover_cr": st.column_config.NumberColumn("Turnover (Cr)", format="%.1f"),
-            "vwap_pos_pct": st.column_config.NumberColumn("vs VWAP %", format="%.2f%%"),
-            "rvol": st.column_config.NumberColumn("Rel. volume", format="%.2fx"),
-            "big_prints": st.column_config.NumberColumn("Big prints"),
-            "big_print_flow_cr": st.column_config.NumberColumn("Big-print flow (Cr)", format="%.2f"),
-        },
-        height=420,
-    )
+    # ---- where the big money is going
+    def flow_list(part: pd.DataFrame, inflow_side: bool) -> str:
+        if part.empty:
+            return '<div class="fl-empty">None right now</div>'
+        biggest = float(part["net_flow_cr"].abs().max()) or 1.0
+        rows_html = []
+        for _, r in part.iterrows():
+            w = abs(float(r["net_flow_cr"])) / biggest * 100
+            chg_cls = "mf-pos" if r["change_pct"] >= 0 else "mf-neg"
+            sig = str(r.get("signal") or "—")
+            sig_html = "" if sig == "—" else f'<span class="fl-sig">{e(sig)}</span>'
+            rows_html.append(f"""
+<div class="fl-row">
+  <div class="fl-top"><span class="fl-sym">{e(r['symbol'])}</span><span class="fl-sec">{e(r['sector'])}</span>
+    <span class="fl-val {'mf-pos' if inflow_side else 'mf-neg'}">{fmt_cr(r['net_flow_cr'])}</span></div>
+  <div class="fl-track"><div class="fl-fill {'in' if inflow_side else 'out'}" style="width:{w:.0f}%"></div></div>
+  <div class="fl-meta">₹{r['price']:,.2f} · <span class="{chg_cls}">{r['change_pct']:+.2f}%</span> · score {r['score']:+.0f} {sig_html}</div>
+</div>""")
+        return "".join(rows_html)
 
-    st.subheader("Big-print tape (latest session)")
-    if feed.empty:
-        st.caption("No big prints yet with the current threshold.")
-    else:
-        feed = feed.copy()
-        feed["time"] = feed["time"].dt.strftime("%H:%M")
-        feed["side"] = feed["side"].map({"Buy": "🟢 Buy", "Sell": "🔴 Sell", "Flat": "⚪ Flat"})
-        show_table(feed, column_config={
-            "value_cr": st.column_config.NumberColumn("Value (Cr)", format="%.2f"),
-            "rvol": st.column_config.NumberColumn("RVOL", format="%.1fx"),
-            "price": st.column_config.NumberColumn("Price", format="₹%.2f"),
-        })
+    st.subheader("🐋 Where the big money is going")
+    a, b = st.columns(2)
+    with a:
+        st.markdown('<div class="fl-head in">⬆ Biggest inflows (buying)</div>' +
+                    flow_list(tbl[tbl["net_flow_cr"] > 0].nlargest(8, "net_flow_cr"), True),
+                    unsafe_allow_html=True)
+    with b:
+        st.markdown('<div class="fl-head out">⬇ Biggest outflows (selling)</div>' +
+                    flow_list(tbl[tbl["net_flow_cr"] < 0].nsmallest(8, "net_flow_cr"), False),
+                    unsafe_allow_html=True)
+
+    # ---- details in tabs
+    st.subheader("Details")
+    t_sig, t_all, t_tape = st.tabs([f"🔔 Signals today ({nb + ns})", "📊 All stocks by money flow",
+                                    "🐋 Big-print tape"])
+    with t_sig:
+        st.caption("For entry, stop-loss and targets as cards, and calls you can still enter, open "
+                   "**📋 Trade calls** in the sidebar.")
+        b_col, s_col = st.columns(2)
+        for col, side, icon in [(b_col, "BUY", "🟢"), (s_col, "SELL", "🔴")]:
+            with col:
+                part = sig_feed[sig_feed["side"] == side].sort_values("time", ascending=False).head(15).copy()
+                st.markdown(f"**{icon} {side} signals: {int((sig_feed['side'] == side).sum())}**")
+                if part.empty:
+                    st.caption(f"No {side} signals in the latest session.")
+                else:
+                    part["time"] = part["time"].dt.strftime("%H:%M")
+                    part["strength"] = part["strength"].map({"Strong": "⭐", "Normal": ""})
+                    show_table(part[["time", "symbol", "strength", "entry", "stop", "target1", "target2",
+                                     "status"]], column_config={
+                        "time": "Time", "symbol": "Stock", "strength": " ",
+                        "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
+                        "stop": st.column_config.NumberColumn("SL", format="₹%.2f"),
+                        "target1": st.column_config.NumberColumn("T1", format="₹%.2f"),
+                        "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
+                        "status": "Result"})
+    with t_all:
+        view = tbl.sort_values("net_flow_cr", ascending=False).copy()
+        view["bias"] = view["bias"].map({"Accumulation": "🟢 Accumulation", "Distribution": "🔴 Distribution",
+                                         "Neutral": "⚪ Neutral"})
+        show_table(
+            view[["symbol", "sector", "net_flow_cr", "signal", "bias", "score", "price", "change_pct",
+                  "turnover_cr", "vwap_pos_pct", "rvol", "big_prints"]],
+            column_config={
+                "symbol": "Stock", "sector": "Sector", "bias": "Bias", "signal": "Latest signal",
+                "net_flow_cr": st.column_config.NumberColumn("Net flow (₹ Cr)", format="%+.1f"),
+                "score": st.column_config.NumberColumn("Score", format="%+.0f"),
+                "price": st.column_config.NumberColumn("Price", format="₹%.2f"),
+                "change_pct": st.column_config.NumberColumn("Chg %", format="%+.2f%%"),
+                "turnover_cr": st.column_config.NumberColumn("Turnover (Cr)", format="%.1f"),
+                "vwap_pos_pct": st.column_config.NumberColumn("vs VWAP", format="%+.2f%%"),
+                "rvol": st.column_config.NumberColumn("Rel. vol", format="%.2fx"),
+                "big_prints": st.column_config.NumberColumn("Big prints"),
+            },
+            height=460,
+        )
+    with t_tape:
+        if feed.empty:
+            st.caption("No big prints yet with the current threshold.")
+        else:
+            feed = feed.copy()
+            feed["time"] = feed["time"].dt.strftime("%H:%M")
+            feed["side"] = feed["side"].map({"Buy": "🟢 Buy", "Sell": "🔴 Sell", "Flat": "⚪ Flat"})
+            show_table(feed, column_config={
+                "value_cr": st.column_config.NumberColumn("Value (Cr)", format="%.2f"),
+                "rvol": st.column_config.NumberColumn("RVOL", format="%.1fx"),
+                "price": st.column_config.NumberColumn("Price", format="₹%.2f"),
+            })
 
     with st.expander("How to read this"):
         st.markdown(
