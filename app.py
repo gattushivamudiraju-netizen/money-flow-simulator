@@ -25,8 +25,8 @@ from mfs.trade_plan import STATUS_ICON, add_plans
 from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
 from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
 from mfs.river import money_river_html, river_items
-from mfs.visuals import (bubble_pond_html, bubble_rows, radar_rows, sector_race_frames, sector_race_html,
-                         ticker_html, ticker_items, whale_radar_html)
+from mfs.visuals import (radar_rows, sector_race_frames, sector_race_html, ticker_html, ticker_items,
+                         whale_radar_html)
 from mfs.calls import (ENTRY_STATES, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
                        backtest_calls, backtest_stats, build_calls, scorecard)
 from mfs.news import NewsFeed, age_text
@@ -400,46 +400,6 @@ def live_page() -> None:
     show_html(money_river_html(outs, ins, net, height=440), height=450)
     st.caption("Stream width = rupees moved · drops flow faster for bigger flows · hover a stream for its amount.")
 
-    # ---- more live views
-    v_race, v_pond, v_radar = st.tabs(["🏁 Sector race", "🫧 Bubble pond", "🐋 Whale radar"])
-    with v_race:
-        frames = sector_race_frames(inds, sector_of)
-        n_rows = max(1, len(frames["series"]))
-        show_html(sector_race_html(frames), height=60 + n_rows * 33 + 20)
-        st.caption("Replays the latest session bar by bar: each sector's running net money flow. Drag the slider "
-                   "to jump to any time.")
-    with v_pond:
-        show_html(bubble_pond_html(bubble_rows(tbl), height=480), height=490)
-        st.caption("Each bubble is a stock: size = turnover, height and colour = money-flow score. Bubbles rise "
-                   "when money comes in and sink when it goes out. Hover for details.")
-    with v_radar:
-        show_html(whale_radar_html(radar_rows(all_prints), size=440), height=460)
-        st.caption("Every big order (big print) of the session. Angle = time of day (9:15 at the top, clockwise), "
-                   "distance from the centre = how unusual the size was, dot size = rupee value. "
-                   "Green = buying, red = selling.")
-
-    top_in = tbl.loc[tbl["net_flow_cr"].idxmax()]
-    top_out = tbl.loc[tbl["net_flow_cr"].idxmin()]
-    st.markdown('<div class="mf-strip">' + "".join([
-        _stat("Top inflow", f"{e(top_in['symbol'])} <small>{fmt_cr(top_in['net_flow_cr'])}</small>", "mf-pos"),
-        _stat("Top outflow", f"{e(top_out['symbol'])} <small>{fmt_cr(top_out['net_flow_cr'])}</small>", "mf-neg"),
-        _stat("🐋 Big prints", int(tbl["big_prints"].sum())),
-        _stat("🟢 BUY signals", nb, "mf-pos"), _stat("🔴 SELL signals", ns, "mf-neg"),
-    ]) + "</div>", unsafe_allow_html=True)
-
-    # ---- the flow picture first
-    left, right = st.columns([3, 2])
-    with left:
-        show_fig(heatmap(tbl), "treemap")
-    with right:
-        grp = tbl.groupby("sector", as_index=False)["net_flow_cr"].sum().sort_values("net_flow_cr")
-        labels = [f"{sec}  {v:+,.0f}" for sec, v in zip(grp["sector"], grp["net_flow_cr"])]
-        fig = go.Figure(go.Bar(x=grp["net_flow_cr"], y=labels, orientation="h",
-                               marker_color=np.where(grp["net_flow_cr"] >= 0, GREEN, RED),
-                               hovertemplate="%{y} Cr<extra></extra>"))
-        fig.update_layout(height=520, margin=dict(l=0, r=10, t=30, b=0), title="Net flow by sector (₹ Cr)")
-        show_fig(fig, "sectors")
-
     # ---- where the big money is going
     def flow_list(part: pd.DataFrame, inflow_side: bool) -> str:
         if part.empty:
@@ -473,8 +433,8 @@ def live_page() -> None:
 
     # ---- details in tabs
     st.subheader("Details")
-    t_sig, t_all, t_tape = st.tabs([f"🔔 Signals today ({nb + ns})", "📊 All stocks by money flow",
-                                    "🐋 Big-print tape"])
+    t_sig, t_all, t_tape = st.tabs([f"🔔 Signals today ({nb + ns})", "🗺️ Heatmap & all stocks",
+                                    f"🐋 Big orders ({int(tbl['big_prints'].sum())})"])
     with t_sig:
         st.caption("For entry, stop-loss and targets as cards, and calls you can still enter, open "
                    "**📋 Trade calls** in the sidebar.")
@@ -497,6 +457,7 @@ def live_page() -> None:
                         "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
                         "status": "Result"})
     with t_all:
+        show_fig(heatmap(tbl), "treemap")
         view = tbl.sort_values("net_flow_cr", ascending=False).copy()
         view["bias"] = view["bias"].map({"Accumulation": "🟢 Accumulation", "Distribution": "🔴 Distribution",
                                          "Neutral": "⚪ Neutral"})
@@ -517,6 +478,9 @@ def live_page() -> None:
             height=460,
         )
     with t_tape:
+        show_html(whale_radar_html(radar_rows(all_prints), size=440), height=460)
+        st.caption("Radar: angle = time of day (9:15 at the top, clockwise), distance from the centre = how unusual "
+                   "the size was, dot size = rupee value. Green = buying, red = selling.")
         if feed.empty:
             st.caption("No big prints yet with the current threshold.")
         else:
@@ -682,6 +646,28 @@ def _toggle() -> None:
 
 def replay_page() -> None:
     st.title("Replay & backtest")
+    t_stock, t_race = st.tabs(["🎬 Stock replay", "🏁 Sector race"])
+    with t_race:
+        sector_race_tab()
+    with t_stock:
+        stock_replay()
+
+
+def sector_race_tab() -> None:
+    data = load(symbols, interval, period)
+    if not data:
+        st.warning("No data returned. Check your internet connection and try again.")
+        return
+    inds = {s_: add_indicators(d_, spike_mult=spike) for s_, d_ in data.items()}
+    days = sorted({t.date() for i_ in inds.values() for t in i_.index})
+    day = st.selectbox("Session", days[::-1], format_func=lambda d: d.strftime("%a %d %b %Y"), key="race_day")
+    frames = sector_race_frames(inds, sector_of, day=day)
+    show_html(sector_race_html(frames), height=60 + max(1, len(frames["series"])) * 33 + 20)
+    st.caption("Replays the session bar by bar: each sector's running net money flow. Use it to study when "
+               "the money came in or went out. Drag the slider to jump to any time.")
+
+
+def stock_replay() -> None:
     st.caption("Step through a past session bar by bar. Order blocks are detected only from bars seen so far, "
                "so there is no look-ahead.")
     c1, c2 = st.columns(2)

@@ -5,8 +5,8 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from mfs.visuals import (bubble_pond_html, bubble_rows, radar_rows, sector_race_frames,  # noqa: E402
-                         sector_race_html, ticker_html, ticker_items, whale_radar_html)
+from mfs.visuals import (radar_rows, sector_race_frames, sector_race_html, ticker_html,  # noqa: E402
+                         ticker_items, whale_radar_html)
 
 IST = "Asia/Kolkata"
 
@@ -25,6 +25,8 @@ def test_sector_race_running_totals_latest_session_only():
     assert f["times"] == ["09:15", "09:20", "09:25"]
     assert f["series"]["Banks"] == [4.0, 6.0, 5.0] and f["series"]["IT"] == [-2.0, -4.0, -3.0]
     assert sector_race_frames({}, sec) == {"times": [], "series": {}}
+    older = sector_race_frames(inds, sec, day=pd.Timestamp("2026-12-10").date())     # pick a past session
+    assert older["series"] == {"Banks": [9.0, 18.0]}
 
 
 def test_ticker_items_newest_first():
@@ -40,15 +42,11 @@ def test_ticker_items_newest_first():
 
 
 def test_rows_and_pages_build():
-    summ = pd.DataFrame([{"symbol": "SBIN", "sector": "Banks", "turnover_cr": 500.0, "net_flow_cr": 102.9,
-                          "score": 61, "change_pct": 0.93, "price": 1141.0}])
-    b = bubble_rows(summ)
-    assert b == [{"s": "SBIN", "sec": "Banks", "t": 500.0, "f": 102.9, "sc": 61.0, "c": 0.93, "p": 1141.0}]
     feed = pd.DataFrame([{"time": pd.Timestamp("2026-12-11 14:05", tz=IST), "symbol": "ITC", "side": "Buy",
                           "value_cr": 25.0, "rvol": 6.0, "price": 302.0}])
     r = radar_rows(feed)
     assert r[0]["m"] == 14 * 60 + 5 and r[0]["hm"] == "14:05"
-    for page in (sector_race_html({"times": ["09:15"], "series": {"Banks": [1.0]}}), bubble_pond_html(b),
+    for page in (sector_race_html({"times": ["09:15"], "series": {"Banks": [1.0]}}),
                  whale_radar_html(r), ticker_html([{"k": "b", "t": "</script><b>x"}])):
         assert page.startswith("<!DOCTYPE html>") and "__DATA__" not in page and "__CSS__" not in page
         assert "</script><b>" not in page                       # data can't break out of the script

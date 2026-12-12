@@ -2,7 +2,6 @@
 (no outside downloads) for streamlit.components.v1.html.
 
     sector_race_html   - press play: sectors race through the day as money comes in and goes out
-    bubble_pond_html   - every stock is a bubble; buying makes it rise, selling makes it sink
     whale_radar_html   - a radar sweep that blips every big order of the session
     ticker_html        - a scrolling exchange-style strip of the latest signals and big orders
 """
@@ -21,11 +20,11 @@ def _payload(obj) -> str:
 
 
 # ---------------------------------------------------------------- data helpers
-def sector_race_frames(indicators: dict[str, pd.DataFrame], sector_of) -> dict:
-    """Running net money flow (₹ Cr) per sector, bar by bar through the latest session."""
+def sector_race_frames(indicators: dict[str, pd.DataFrame], sector_of, day=None) -> dict:
+    """Running net money flow (₹ Cr) per sector, bar by bar through one session (default: the latest)."""
     per_sector: dict[str, pd.Series] = {}
-    last_day = None
-    for ind in indicators.values():
+    last_day = day
+    for ind in ([] if day is not None else indicators.values()):
         if ind is not None and len(ind):
             d = ind.index[-1].date()
             last_day = d if last_day is None or d > last_day else last_day
@@ -45,18 +44,6 @@ def sector_race_frames(indicators: dict[str, pd.DataFrame], sector_of) -> dict:
     frame = pd.DataFrame(per_sector).sort_index().fillna(0.0).cumsum()
     return {"times": [t.strftime("%H:%M") for t in frame.index],
             "series": {c: [round(float(v), 2) for v in frame[c]] for c in frame.columns}}
-
-
-def bubble_rows(summary: pd.DataFrame) -> list[dict]:
-    out = []
-    for _, r in summary.iterrows():
-        out.append({"s": str(r["symbol"]), "sec": str(r.get("sector", "")),
-                    "t": round(float(r.get("turnover_cr", 0) or 0), 2),
-                    "f": round(float(r.get("net_flow_cr", 0) or 0), 2),
-                    "sc": round(float(r.get("score", 0) or 0), 1),
-                    "c": round(float(r.get("change_pct", 0) or 0), 2),
-                    "p": round(float(r.get("price", 0) or 0), 2)})
-    return out
 
 
 def radar_rows(feed: pd.DataFrame) -> list[dict]:
@@ -153,86 +140,6 @@ window.addEventListener("resize", () => N && draw(i));
 def sector_race_html(frames: dict, height: int = 380) -> str:
     return (_RACE.replace("__CSS__", _BASE_CSS).replace("__H__", str(height))
             .replace("__DATA__", _payload(frames)))
-
-
-# ---------------------------------------------------------------- 🫧 bubble pond
-_POND = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>__CSS__
-#wrap{position:relative}
-canvas{display:block;width:100%;height:__H__px;border-radius:14px;
-  background:linear-gradient(180deg,rgba(38,166,154,.16) 0%,rgba(30,40,52,.35) 50%,rgba(239,83,80,.16) 100%)}
-.edge{position:absolute;left:12px;font-size:12px;font-weight:700;letter-spacing:.5px;pointer-events:none}
-</style></head><body><div id="wrap"><canvas id="c"></canvas>
-<div class="edge" style="top:8px;color:#4dd0c4">⬆ BEING BOUGHT (money coming in)</div>
-<div class="edge" style="bottom:8px;color:#ff8a87">⬇ BEING SOLD (money going out)</div>
-<div class="tip" id="tip"></div></div>
-<script>
-const D = __DATA__, H = __H__;
-const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-const cv = document.getElementById("c"), ctx = cv.getContext("2d"), tip = document.getElementById("tip");
-let W = 800; const dpr = window.devicePixelRatio || 1;
-function size() { W = cv.clientWidth || 800; cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); }
-size();
-const maxT = Math.max(1, ...D.map(d => d.t));
-const color = (sc, a) => {
-  const x = Math.max(-1, Math.min(1, sc / 100));
-  const g = [38, 166, 154], r = [239, 83, 80], n = [120, 132, 145];
-  const m = x >= 0 ? g : r, f = Math.abs(x);
-  const c = n.map((v, i) => Math.round(v + (m[i] - v) * f));
-  return `rgba(${c[0]},${c[1]},${c[2]},${a})`;
-};
-const B = D.map((d, i) => {
-  const rad = 9 + 34 * Math.sqrt(d.t / maxT);
-  return {d, r: rad, x: 40 + Math.random() * (W - 80), y: H / 2 + (Math.random() - .5) * 40, vx: 0, vy: 0,
-          ph: Math.random() * 6.28};
-});
-const targetY = b => { const x = Math.max(-1, Math.min(1, b.d.sc / 100)); return H / 2 - x * (H / 2 - b.r - 26); };
-let hover = null, t0 = performance.now();
-function tick(now) {
-  const t = (now - t0) / 1000;
-  for (const b of B) {   // float to the depth that matches the score, with a gentle bob
-    const ty = targetY(b) + Math.sin(t * 1.3 + b.ph) * 4;
-    b.vy += (ty - b.y) * 0.012; b.vx += Math.sin(t * 0.4 + b.ph) * 0.02;
-    b.vx *= 0.92; b.vy *= 0.9;
-  }
-  for (let i = 0; i < B.length; i++) for (let j = i + 1; j < B.length; j++) {   // bubbles push apart
-    const a = B[i], c = B[j], dx = c.x - a.x, dy = c.y - a.y, dist = Math.hypot(dx, dy) || 0.01, min = a.r + c.r + 2;
-    if (dist < min) { const push = (min - dist) / dist * 0.25; a.vx -= dx * push; a.vy -= dy * push; c.vx += dx * push; c.vy += dy * push; }
-  }
-  ctx.clearRect(0, 0, W, H);
-  ctx.strokeStyle = "rgba(255,255,255,.12)"; ctx.setLineDash([4, 6]); ctx.beginPath();
-  ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); ctx.stroke(); ctx.setLineDash([]);
-  for (const b of B) {
-    b.x = Math.max(b.r + 2, Math.min(W - b.r - 2, b.x + b.vx)); b.y = Math.max(b.r + 2, Math.min(H - b.r - 2, b.y + b.vy));
-    const g = ctx.createRadialGradient(b.x - b.r * .35, b.y - b.r * .4, b.r * .1, b.x, b.y, b.r);
-    g.addColorStop(0, "rgba(255,255,255,.55)"); g.addColorStop(.25, color(b.d.sc, .85)); g.addColorStop(1, color(b.d.sc, .35));
-    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, 6.283); ctx.fillStyle = g; ctx.fill();
-    ctx.lineWidth = b === hover ? 2.5 : 1; ctx.strokeStyle = b === hover ? "#fff" : color(b.d.sc, .9); ctx.stroke();
-    if (b.r > 15) {
-      ctx.fillStyle = "#fff"; ctx.textAlign = "center"; ctx.font = `700 ${Math.min(13, b.r / 2.6)}px sans-serif`;
-      ctx.fillText(b.d.s, b.x, b.y + 4);
-    }
-  }
-  requestAnimationFrame(tick);
-}
-requestAnimationFrame(tick);
-const fmt = v => (v >= 0 ? "+" : "−") + "₹" + Math.abs(v).toLocaleString("en-IN", {maximumFractionDigits: 1}) + " Cr";
-cv.addEventListener("mousemove", ev => {
-  const r = cv.getBoundingClientRect(), x = ev.clientX - r.left, y = ev.clientY - r.top;
-  hover = B.find(b => Math.hypot(b.x - x, b.y - y) < b.r) || null;
-  if (!hover) { tip.style.display = "none"; return; }
-  const d = hover.d; tip.style.display = "block";
-  tip.innerHTML = `<b>${esc(d.s)}</b> · ${esc(d.sec)}<br>Net flow <b style="color:${d.f >= 0 ? "#4dd0c4" : "#ff8a87"}">${fmt(d.f)}</b>` +
-    `<br>₹${d.p.toLocaleString("en-IN")} · ${d.c >= 0 ? "+" : ""}${d.c}% · score ${d.sc >= 0 ? "+" : ""}${d.sc}<br>Turnover ₹${d.t} Cr`;
-  tip.style.left = Math.min(x + 14, W - 190) + "px"; tip.style.top = (y + 14) + "px";
-});
-cv.addEventListener("mouseleave", () => { hover = null; tip.style.display = "none"; });
-window.addEventListener("resize", size);
-</script></body></html>"""
-
-
-def bubble_pond_html(rows: list[dict], height: int = 460) -> str:
-    return (_POND.replace("__CSS__", _BASE_CSS).replace("__H__", str(height))
-            .replace("__DATA__", _payload(rows)))
 
 
 # ---------------------------------------------------------------- 🐋 whale radar
