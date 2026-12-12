@@ -424,9 +424,34 @@ def signal_banner(last: dict | None, now_idx: int | None = None) -> None:
     (st.success if last["side"] == "BUY" else st.error)(("🟢 " if last["side"] == "BUY" else "🔴 ") + text)
 
 
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
+def all_nse_symbols() -> list[str]:
+    """Every NSE cash-market stock (from the Upstox instrument list); empty without an Upstox token."""
+    token = config.get("UPSTOX_ANALYTICS_TOKEN")
+    if not token:
+        return []
+    try:
+        from mfs.providers.upstox import UpstoxProvider
+        return sorted(UpstoxProvider(token).symbol_map())
+    except Exception:
+        return []
+
+
 def deep_dive_page() -> None:
     c1, c2 = st.columns([2, 1])
-    sym = c1.selectbox("Stock", symbols, key="dd_sym")
+    extra = [x for x in all_nse_symbols() if x not in set(symbols)]
+    options = list(symbols) + extra
+    label = (f"Stock · type to search all {len(options):,} NSE stocks" if extra
+             else "Stock · pick one or type any NSE symbol")
+    try:
+        sym = c1.selectbox(label, options, key="dd_sym", accept_new_options=True,
+                           placeholder="Type a symbol, e.g. SUZLON")
+    except TypeError:                       # older Streamlit without typing support
+        sym = c1.selectbox(label, options, key="dd_sym")
+    sym = (sym or (options[0] if options else "")).strip().upper().replace(".NS", "")
+    if not sym:
+        st.info("Type a stock symbol to begin.")
+        return
     span = c2.radio("Show", ["Latest session", "All loaded history"], horizontal=True, key="dd_span")
     data = load([sym], interval, period)
     df = data.get(sym)
@@ -438,7 +463,7 @@ def deep_dive_page() -> None:
     s = summarize(sym, ind, sector_of(sym))
     data_caption(data)
 
-    m = st.columns(6)
+    m = st.columns(3) + st.columns(3)
     m[0].metric("Price", f"₹{s['price']:,.2f}", f"{s['change_pct']:+.2f}%")
     m[1].metric("Bias", s["bias"], f"score {s['score']:+.0f}")
     m[2].metric("Net flow today", fmt_cr(s["net_flow_cr"]))
