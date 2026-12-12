@@ -1,0 +1,63 @@
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from mfs.calls import build_calls, scorecard  # noqa: E402
+
+IST = "Asia/Kolkata"
+
+
+def sig(t, side="BUY", strength="Strong", status="open", r=None):
+    return {"time": pd.Timestamp(t, tz=IST), "side": side, "strength": strength, "price": 100.0, "reasons": "x",
+            "entry": 100.0, "stop": 99.0, "target1": 101.0, "target2": 102.0, "risk_pct": 1.0, "status": status,
+            "exit_price": None, "result_r": r, "idx": 1}
+
+
+def analysed(price, sigs):
+    ind = pd.DataFrame({"close": [price]}, index=[pd.Timestamp("2026-12-11 15:25", tz=IST)])
+    return {"ind": ind, "signals": pd.DataFrame(sigs)}
+
+
+def test_build_calls_filters_and_news():
+    data = {
+        "A": analysed(100, [sig("2026-12-11 10:00"), sig("2026-12-11 11:00", strength="Normal"),
+                            sig("2026-12-10 11:00")]),
+        "B": analysed(2000, [sig("2026-12-11 10:00")]),                          # too expensive
+        "C": analysed(50, [sig("2026-12-11 12:00", side="SELL", status="T2 hit", r=2.0)]),
+    }
+    news = {"A": [{"heading": "A news", "link": "l", "time": pd.Timestamp("2026-12-11 09:00", tz=IST)}]}
+    calls = build_calls(data, news=news, now=pd.Timestamp("2026-12-11 13:00", tz=IST))
+    assert list(calls["symbol"]) == ["C", "A"]                                 # newest first
+    assert calls.loc[calls.symbol == "A", "headline"].iloc[0] == "A news"
+    assert calls.loc[calls.symbol == "A", "news_count"].iloc[0] == 1
+    assert len(build_calls(data, strong_only=False)) == 3
+    sc = scorecard(calls)
+    assert sc["calls"] == 2 and sc["open"] == 1 and sc["targets"] == 1 and sc["total_r"] == 2.0
+
+
+def test_empty_inputs():
+    assert build_calls({}).empty
+    assert scorecard(pd.DataFrame())["calls"] == 0
+
+
+def test_backtest_over_sessions():
+    from mfs.calls import backtest_by_day, backtest_calls, backtest_stats, sparkline
+    import pandas as pd
+    t = lambda d, h: pd.Timestamp(f"{d} {h}", tz="Asia/Kolkata")  # noqa: E731
+    bt = pd.DataFrame({
+        "date": [t("2026-12-10", "10:00").date()] * 2 + [t("2026-12-11", "10:00").date()],
+        "time": [t("2026-12-10", "10:00"), t("2026-12-10", "11:00"), t("2026-12-11", "10:00")],
+        "side": ["BUY", "SELL", "BUY"], "status": ["T2 hit", "stop hit", "T2 hit"],
+        "result_r": [2.0, -1.0, 2.0]})
+    days = backtest_by_day(bt)
+    assert list(days["total_r"]) == [1.0, 2.0] and list(days["cum_r"]) == [1.0, 3.0]
+    st = backtest_stats(bt)
+    assert st["sessions"] == 2 and st["total_r"] == 3.0 and round(st["win_rate"]) == 67
+    assert st["max_dd_r"] == 1.0 and st["by_side"]["BUY"]["total_r"] == 4.0
+    assert st["best_day"][1] == 2.0 and st["worst_day"][1] == 1.0
+    assert sparkline([0, 1, 2]) == "▁▄█" and sparkline([]) == ""
+    assert backtest_calls({}).empty and backtest_stats(None)["calls"] == 0

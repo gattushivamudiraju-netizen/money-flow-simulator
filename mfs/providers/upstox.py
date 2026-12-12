@@ -69,6 +69,9 @@ class UpstoxProvider(DataProvider):
         self.timeout = timeout
         self.workers = workers
         self._symbols: dict[str, str] | None = None
+        # past sessions never change, so they are downloaded once per day and reused;
+        # each refresh then only fetches today's candles (halves the Upstox requests)
+        self._hist_cache: dict[tuple, pd.DataFrame] = {}
 
     # ------------------------------------------------------------ http
     def _get_json(self, url: str, auth: bool = True) -> dict:
@@ -121,7 +124,14 @@ class UpstoxProvider(DataProvider):
             cal_days = max(int(days * 1.6) + 3, 5)
             start = today - timedelta(days=min(cal_days, 31 if unit == "minutes" and n <= 15 else 90))
             end = today - timedelta(days=1)
-            frames.append(parse_candles(self._get_json(f"{API}/{enc}/{unit}/{n}/{end:%Y-%m-%d}/{start:%Y-%m-%d}")))
+            ck = (key, unit, n, start, end)
+            hist = self._hist_cache.get(ck)
+            if hist is None:
+                hist = parse_candles(self._get_json(f"{API}/{enc}/{unit}/{n}/{end:%Y-%m-%d}/{start:%Y-%m-%d}"))
+                if len(self._hist_cache) > 2000:
+                    self._hist_cache.clear()
+                self._hist_cache[ck] = hist
+            frames.append(hist)
         frames.append(parse_candles(self._get_json(f"{API}/intraday/{enc}/{unit}/{n}")))
         frames = [f for f in frames if not f.empty]
         if not frames:

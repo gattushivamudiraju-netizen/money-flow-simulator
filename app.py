@@ -18,8 +18,11 @@ from mfs.order_blocks import blocks_to_frame, detect_order_blocks
 from mfs.providers import clamp_period, get_provider
 from mfs.signals import CRORE, add_indicators, big_prints_feed, last_session, summarize
 from mfs.simulation import BacktestConfig, backtest_order_blocks, equity_curve, summarize_trades
+from mfs.trade_plan import STATUS_ICON, add_plans
 from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
-from mfs.universe import SECTORS, sector_of
+from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
+from mfs.calls import backtest_by_day, backtest_calls, backtest_stats, build_calls, scorecard
+from mfs.news import NewsFeed, age_text
 
 config.load_env()
 st.set_page_config(page_title="Money Flow Simulator", page_icon="📈", layout="wide")
@@ -134,6 +137,19 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
             ), 1, 1)
 
     x_first, x_last = x[0], x[-1]
+    if signals is not None and not signals.empty and "entry" in signals.columns:
+        shown_sig = signals[signals["time"].isin(ind.index)]
+        if not shown_sig.empty:
+            p = shown_sig.iloc[-1]
+            x0 = naive(p["time"])
+            for level, label, color, dash in [(p["target2"], "T2", "#00e676", "dot"),
+                                              (p["target1"], "T1", "#69f0ae", "dot"),
+                                              (p["entry"], "Entry", "#ffffff", "dash"),
+                                              (p["stop"], "SL", "#ff5252", "dash")]:
+                fig.add_shape(type="line", x0=x0, x1=x_last, y0=level, y1=level, row=1, col=1,
+                              line=dict(color=color, width=1.4, dash=dash))
+                fig.add_annotation(x=x_last, y=level, text=f"{label} ₹{level:,.2f}", showarrow=False,
+                                   xanchor="left", font=dict(color=color, size=11), row=1, col=1)
     clip = naive(clip_start) if clip_start is not None else x_first
     for b in blocks:
         x0 = max(naive(b.start), clip)
@@ -155,6 +171,11 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
                              line=dict(color=GREEN if flow.iloc[-1] >= 0 else RED, width=1.5)), 3, 1)
 
     lo, hi = float(ind["low"].min()), float(ind["high"].max())
+    if signals is not None and not signals.empty and "entry" in signals.columns:
+        shown_sig = signals[signals["time"].isin(ind.index)]
+        if not shown_sig.empty:
+            p = shown_sig.iloc[-1]
+            lo, hi = min(lo, p["stop"], p["target2"]), max(hi, p["stop"], p["target2"])
     span_pad = (hi - lo) * 0.08 or hi * 0.01
     fig.update_yaxes(range=[lo - span_pad, hi + span_pad], row=1, col=1)
     fig.update_layout(height=height, margin=dict(l=10, r=10, t=40, b=10), hovermode="x unified",
@@ -166,7 +187,7 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
 
 # ---------------------------------------------------------------- sidebar
 st.sidebar.title("📈 Money Flow Simulator")
-mode = st.sidebar.radio("Mode", ["Live money flow", "Stock deep dive", "Replay & backtest"])
+mode = st.sidebar.radio("Mode", ["Live money flow", "📋 Trade calls", "Stock deep dive", "Replay & backtest"])
 interval = st.sidebar.selectbox("Bar interval", ["1m", "5m", "15m"], index=1)
 period_raw = st.sidebar.selectbox("History to load", ["1d", "5d", "1mo"], index=1)
 period = clamp_period(interval, period_raw)
@@ -192,7 +213,7 @@ with st.sidebar.expander("Buy / sell signal settings", expanded=False):
 sig_cfg = SignalConfig(min_rvol=sig_rvol, cooldown=sig_cool, use_order_blocks=sig_ob,
                        use_vwap=sig_vwap, use_big_prints=sig_big)
 
-refresh = st.sidebar.selectbox("Auto refresh (live pages)", [0, 30, 60, 120], index=2,
+refresh = st.sidebar.selectbox("Auto refresh (live pages)", [0, 60, 120, 300], index=2,
                                format_func=lambda s: "Off" if s == 0 else f"Every {s}s")
 st.sidebar.caption(f"Data: {provider.name}. Quotes may be delayed. For learning and research only, not investment advice.")
 
@@ -266,7 +287,8 @@ def live_page() -> None:
         if not row:
             continue
         session = ind.index[-1].date()
-        sigs = generate_signals(ind, obs_for(ind), sig_cfg)
+        blocks_ = obs_for(ind)
+        sigs = add_plans(ind, generate_signals(ind, blocks_, sig_cfg), blocks_)
         last = latest_signal(sigs, session_date=session)
         if last:
             row["signal"] = f"{'🟢' if last['side'] == 'BUY' else '🔴'} {last['side']}" \
@@ -277,13 +299,16 @@ def live_page() -> None:
         rows.append(row)
         today = sigs[[t.date() == session for t in sigs["time"]]] if not sigs.empty else sigs
         for _, s in today.iterrows():
-            sig_rows.append({"time": s["time"], "symbol": sym, "side": s["side"], "price": s["price"],
+            sig_rows.append({"time": s["time"], "symbol": sym, "side": s["side"], "entry": s["entry"],
+                             "stop": s["stop"], "target1": s["target1"], "target2": s["target2"],
+                             "status": f"{STATUS_ICON.get(s['status'], '')} {s['status']}",
                              "strength": s["strength"], "why": s["reasons"]})
     tbl = pd.DataFrame(rows)
     if tbl.empty:
         st.warning("Not enough data yet.")
         return
-    sig_feed = pd.DataFrame(sig_rows, columns=["time", "symbol", "side", "price", "strength", "why"])
+    sig_feed = pd.DataFrame(sig_rows, columns=["time", "symbol", "side", "entry", "stop", "target1", "target2",
+                                               "status", "strength", "why"])
 
     st.title("Where is the money flowing?")
     data_caption(data)
@@ -310,9 +335,17 @@ def live_page() -> None:
                 part["time"] = part["time"].dt.strftime("%H:%M")
                 part["strength"] = part["strength"].map({"Strong": "⭐ Strong", "Normal": "Normal"})
                 show_table(part.drop(columns=["side"]), column_config={
-                    "price": st.column_config.NumberColumn("Price", format="₹%.2f"),
+                    "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
+                    "stop": st.column_config.NumberColumn("Stop-loss", format="₹%.2f"),
+                    "target1": st.column_config.NumberColumn("T1", format="₹%.2f"),
+                    "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
+                    "status": "Result",
                     "why": st.column_config.TextColumn("Why", width="large"),
                 })
+
+    st.caption("Entry = signal candle close · SL below support (above resistance for SELL) · "
+               "T1 = 1× risk, T2 = 2× risk · exit at SL, T2 or 15:20 · after T1 move SL to entry. "
+               "Simulation levels, not advice.")
 
     left, right = st.columns([3, 2])
     with left:
@@ -380,6 +413,11 @@ def signal_banner(last: dict | None, now_idx: int | None = None) -> None:
     strong = " ⭐ Strong" if last["strength"] == "Strong" else ""
     when = "NOW" if now_idx is not None and last["idx"] == now_idx else f"at {last['time']:%H:%M}"
     text = f"**{last['side']}{strong}** {when} · ₹{last['price']:,.2f} · {last['reasons']}"
+    if "entry" in last and last.get("entry") is not None:
+        icon = STATUS_ICON.get(last["status"], "")
+        text += (f"  \n**Entry ₹{last['entry']:,.2f}** · SL ₹{last['stop']:,.2f} · "
+                 f"T1 ₹{last['target1']:,.2f} · T2 ₹{last['target2']:,.2f} "
+                 f"(risk {last['risk_pct']:.1f}%) · {icon} {last['status']}")
     (st.success if last["side"] == "BUY" else st.error)(("🟢 " if last["side"] == "BUY" else "🔴 ") + text)
 
 
@@ -405,7 +443,7 @@ def deep_dive_page() -> None:
     m[4].metric("Relative volume", f"{s['rvol']:.2f}x")
     m[5].metric("Fresh order blocks", sum(b.status == "fresh" for b in blocks))
 
-    sigs = generate_signals(ind, blocks, sig_cfg)
+    sigs = add_plans(ind, generate_signals(ind, blocks, sig_cfg), blocks)
     signal_banner(latest_signal(sigs, session_date=ind.index[-1].date()))
 
     if span == "Latest session":
@@ -424,10 +462,25 @@ def deep_dive_page() -> None:
     else:
         vis_sigs["time"] = vis_sigs["time"].dt.strftime("%d %b %H:%M")
         vis_sigs["side"] = vis_sigs["side"].map({"BUY": "🟢 BUY", "SELL": "🔴 SELL"})
-        show_table(vis_sigs.drop(columns=["idx"]), column_config={
-            "price": st.column_config.NumberColumn("Price", format="₹%.2f"),
+        vis_sigs["status"] = [f"{STATUS_ICON.get(x, '')} {x}" for x in vis_sigs["status"]]
+        vis_sigs["result_r"] = [None if pd.isna(r) else f"{r:+.1f}R" for r in vis_sigs["result_r"]]
+        cols = ["time", "side", "strength", "entry", "stop", "target1", "target2", "risk_pct", "status",
+                "result_r", "reasons"]
+        show_table(vis_sigs[cols], column_config={
+            "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
+            "stop": st.column_config.NumberColumn("Stop-loss", format="₹%.2f"),
+            "target1": st.column_config.NumberColumn("T1", format="₹%.2f"),
+            "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
+            "risk_pct": st.column_config.NumberColumn("Risk %", format="%.2f%%"),
+            "status": "Result", "result_r": "R",
             "reasons": st.column_config.TextColumn("Why", width="large"),
         })
+        done = sigs.dropna(subset=["result_r"])
+        if not done.empty:
+            wins = (done["result_r"] > 0).mean() * 100
+            st.caption(f"Signals with a finished result: {len(done)} · winners {wins:.0f}% · "
+                       f"average {done['result_r'].mean():+.2f}R · total {done['result_r'].sum():+.1f}R "
+                       "(1R = the amount risked). Simulation only.")
 
     t1, t2 = st.columns(2)
     with t1:
@@ -523,7 +576,7 @@ def replay_page() -> None:
         m[2].metric("Net flow so far", fmt_cr(s["net_flow_cr"]))
         m[3].metric("Bias", s["bias"], f"score {s['score']:+.0f}")
         m[4].metric("Active order blocks", sum(x.invalidated_at is None for x in blocks))
-        sigs = generate_signals(hist, blocks, sig_cfg)
+        sigs = add_plans(hist, generate_signals(hist, blocks, sig_cfg), blocks)
         signal_banner(latest_signal(sigs, session_date=day), now_idx=cut)
         show_fig(price_chart(visible, shown, f"{sym} replay · {day:%d %b %Y}", clip_start=day_start, height=640,
                              signals=sigs if show_signals else None), "rp_chart")
@@ -576,12 +629,216 @@ def replay_page() -> None:
                                           for c in ["entry", "stop", "target", "exit", "r"]})
 
 
+@st.cache_data(ttl=600, show_spinner="Fetching news…")
+def fetch_news(symbols: tuple[str, ...], source_key: str) -> tuple[dict, str]:
+    feed = NewsFeed()
+    try:
+        return feed.get(list(symbols)), feed.last_error
+    except Exception as e:  # never break the calls page because of news
+        return {}, f"news unavailable ({type(e).__name__})"
+
+
+def calls_page() -> None:
+    st.title("📋 Trade calls")
+    st.caption("Your own trade ideas from the signals: entry, stop-loss, targets, exit rule, live result and the "
+               "latest news. Scans the full alert list (about 70 stocks). Personal simulation only, not "
+               "investment advice. Sharing calls with others needs SEBI registration.")
+    c = st.columns(4)
+    max_px = c[0].number_input("Max price (₹)", min_value=10, max_value=100000, step=50,
+                               value=int(float(config.get("ALERT_MAX_PRICE") or 1000)), key="calls_px")
+    strong_only = c[1].toggle("Strong signals only", value=True, key="calls_strong")
+    side = c[2].selectbox("Side", ["All", "BUY", "SELL"], key="calls_side")
+    show_news = c[3].toggle("Show news", value=True, key="calls_news")
+
+    data = load(ALERT_SYMBOLS, interval, period)
+    if not data:
+        st.warning("No data returned. Check your internet connection and try again.")
+        return
+    analysed = {}
+    for sym_, df_ in data.items():
+        ind_ = add_indicators(df_, spike_mult=spike)
+        blocks_ = obs_for(ind_)
+        analysed[sym_] = {"ind": ind_, "blocks": blocks_,
+                          "signals": add_plans(ind_, generate_signals(ind_, blocks_, sig_cfg), blocks_)}
+    tab_today, tab_bt = st.tabs(["📋 Today's calls", "📊 Backtest"])
+    with tab_bt:
+        backtest_tab(analysed, data, max_px, strong_only, side)
+    with tab_today:
+        calls_today(analysed, data, max_px, strong_only, side, show_news)
+
+
+def calls_today(analysed, data, max_px, strong_only, side, show_news) -> None:
+    now = pd.Timestamp.now(tz=IST)
+    news, news_err = {}, ""
+    if show_news:
+        with_sigs = tuple(sorted(s_ for s_, d_ in analysed.items() if not d_["signals"].empty))
+        if with_sigs:
+            news, news_err = fetch_news(with_sigs, "upstox" if config.get("UPSTOX_ANALYTICS_TOKEN") else "yahoo")
+    calls = build_calls(analysed, max_price=max_px, strong_only=strong_only, news=news, now=now)
+    if side != "All":
+        calls = calls[calls["side"] == side]
+    data_caption(data)
+    if show_news:
+        got = sum(1 for v in news.values() if v)
+        st.caption(f"📰 News found for {got} stock(s)" + (f" · {news_err}, Yahoo used as backup" if news_err else ""))
+
+    sc = scorecard(calls)
+    m = st.columns(6)
+    m[0].metric("Calls", sc["calls"])
+    m[1].metric("⏳ Open", sc["open"])
+    m[2].metric("🎯 Target hit", sc["targets"])
+    m[3].metric("🛑 Stop hit", sc["stops"])
+    m[4].metric("Win rate", "—" if sc["win_rate"] is None else f"{sc['win_rate']:.0f}%")
+    m[5].metric("Total", f"{sc['total_r']:+.1f} R")
+    st.caption("1R = the amount risked (entry − stop-loss). Exit rule: at SL, at T2, or 15:20 IST; after T1 is "
+               "hit, move the SL to entry.")
+
+    if calls.empty:
+        st.info("No calls in this session with the current filters.")
+        return
+
+    view = calls.copy()
+    view["call"] = [("🟢 " if s_ == "BUY" else "🔴 ") + s_ + (" ⭐" if st_ == "Strong" else "")
+                    for s_, st_ in zip(view["side"], view["strength"])]
+    view["time"] = view["time"].dt.strftime("%H:%M")
+    view["status"] = [f"{STATUS_ICON.get(x, '')} {x}" for x in view["status"]]
+    view["result_r"] = [None if pd.isna(r) else f"{r:+.1f}R" for r in view["result_r"]]
+    view["news"] = [f"📰 {h}" if h else "" for h in view["headline"]]
+    show_table(view[["time", "symbol", "call", "entry", "stop", "target1", "target2", "risk_pct", "status",
+                     "result_r", "news", "headline_link"]],
+               column_config={
+                   "time": "Time", "symbol": "Stock", "call": "Call",
+                   "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
+                   "stop": st.column_config.NumberColumn("Stop-loss", format="₹%.2f"),
+                   "target1": st.column_config.NumberColumn("Target 1", format="₹%.2f"),
+                   "target2": st.column_config.NumberColumn("Target 2", format="₹%.2f"),
+                   "risk_pct": st.column_config.NumberColumn("Risk %", format="%.2f%%"),
+                   "status": "Result", "result_r": "R",
+                   "news": st.column_config.TextColumn("Latest news", width="large"),
+                   "headline_link": st.column_config.LinkColumn("Article", display_text="open"),
+               })
+
+    st.subheader("Call details")
+    for i, c_ in calls.head(15).iterrows():
+        icon = "🟢" if c_["side"] == "BUY" else "🔴"
+        title = (f"{icon} {c_['side']} {c_['symbol']} · {c_['time']:%H:%M} · Entry ₹{c_['entry']:,.2f} · "
+                 f"SL ₹{c_['stop']:,.2f} · T1 ₹{c_['target1']:,.2f} · T2 ₹{c_['target2']:,.2f} · "
+                 f"{STATUS_ICON.get(c_['status'], '')} {c_['status']}")
+        with st.expander(title):
+            a, b = st.columns([3, 2])
+            with a:
+                st.markdown(f"**Why:** {c_['reasons']}")
+                st.markdown(f"**Plan:** enter ₹{c_['entry']:,.2f} · stop-loss ₹{c_['stop']:,.2f} "
+                            f"(risk {c_['risk_pct']:.2f}%) · target 1 ₹{c_['target1']:,.2f} · "
+                            f"target 2 ₹{c_['target2']:,.2f}")
+                st.markdown("**Exit:** at the stop-loss, at target 2, or at 15:20 IST. After target 1, move the "
+                            "stop-loss to the entry price.")
+                if pd.notna(c_["result_r"]):
+                    st.markdown(f"**Result so far:** {c_['status']} at ₹{c_['exit_price']:,.2f} "
+                                f"({c_['result_r']:+.1f}R)")
+                if st.toggle("Show chart", key=f"call_chart_{i}"):
+                    d_ = analysed[c_["symbol"]]
+                    sess = last_session(d_["ind"])
+                    one = d_["signals"][d_["signals"]["time"] == c_["time"]]
+                    show_fig(price_chart(sess, [x for x in d_["blocks"] if x.invalidated_at is None
+                                                or x.invalidated_at >= sess.index[0]],
+                                         f"{c_['symbol']} · {interval}", clip_start=sess.index[0], height=520,
+                                         signals=one), f"call_fig_{i}")
+            with b:
+                items = news.get(c_["symbol"], [])[:5]
+                st.markdown("**Latest news**")
+                if not items:
+                    st.caption("No recent news found.")
+                for n_ in items:
+                    when = age_text(n_["time"], now)
+                    link = f" · [read]({n_['link']})" if n_.get("link") else ""
+                    st.markdown(f"📰 {n_['heading']}  \n<small>{when}{link}</small>", unsafe_allow_html=True)
+
+
+def backtest_tab(analysed, data, max_px, strong_only, side) -> None:
+    sessions = len({t.date() for d in analysed.values() for t in d["ind"].index})
+    st.markdown(f"#### How these calls did over the last **{sessions} sessions**")
+    st.caption("Same rules as today's calls, run on every loaded day. For a longer test, set "
+               "**History to load → 1mo** in the sidebar. Brokerage, taxes and slippage are not included; "
+               "past results don't promise future ones.")
+    bt = backtest_calls(analysed, max_price=max_px, strong_only=strong_only)
+    if side != "All":
+        bt = bt[bt["side"] == side]
+    if bt.empty:
+        st.info("No calls in the loaded history with these filters.")
+        return
+    stats = backtest_stats(bt)
+    days = backtest_by_day(bt)
+    m = st.columns(3) + st.columns(3)
+    m[0].metric("Total", f"{stats['total_r']:+.1f} R")
+    m[1].metric("Win rate", "—" if stats["win_rate"] is None else f"{stats['win_rate']:.0f}%")
+    m[2].metric("Avg per call", "—" if stats["avg_r"] is None else f"{stats['avg_r']:+.2f} R")
+    m[3].metric("Calls", stats["calls"])
+    m[4].metric("Sessions", stats["sessions"])
+    m[5].metric("Biggest drop", f"{stats['max_dd_r']:.1f} R",
+                help="Largest fall of the running total from its high point")
+
+    done = bt.dropna(subset=["result_r"]).sort_values("time")
+    fig = go.Figure()
+    fig.add_bar(x=[f"{d:%d %b}" for d in days["date"]], y=days["total_r"], name="R per day",
+                marker_color=["#26a69a" if v >= 0 else "#ef5350" for v in days["total_r"]], opacity=0.55)
+    fig.add_scatter(x=[f"{d:%d %b}" for d in days["date"]], y=days["cum_r"], name="Running total",
+                    mode="lines+markers", line=dict(width=3, color="#42a5f5"))
+    fig.update_layout(height=340, margin=dict(l=10, r=10, t=30, b=10), template="plotly_dark",
+                      title="Result per day (bars) and running total (line), in R", yaxis_title="R",
+                      legend=dict(orientation="h", y=1.12, x=1, xanchor="right"))
+    show_fig(fig, "bt_equity")
+
+    a, b = st.columns([3, 2])
+    with a:
+        st.markdown("**Day by day**")
+        dv = days.copy()
+        dv["date"] = [f"{d:%a %d %b}" for d in dv["date"]]
+        dv["win_rate"] = [None if pd.isna(w) else f"{w:.0f}%" for w in dv["win_rate"]]
+        show_table(dv.iloc[::-1], column_config={
+            "date": "Day", "calls": "Calls", "targets": "🎯 Target", "stops": "🛑 Stop", "other": "Other",
+            "total_r": st.column_config.NumberColumn("R", format="%+.1f"), "win_rate": "Win rate",
+            "cum_r": st.column_config.NumberColumn("Running R", format="%+.1f")})
+    with b:
+        st.markdown("**BUY vs SELL**")
+        rows = [{"Side": ("🟢 " if k == "BUY" else "🔴 ") + k, "Calls": v["calls"], "R": f"{v['total_r']:+.1f}",
+                 "Win rate": "—" if v["win_rate"] is None else f"{v['win_rate']:.0f}%"}
+                for k, v in stats["by_side"].items()]
+        show_table(pd.DataFrame(rows))
+        if stats["best_day"]:
+            st.caption(f"Best day {stats['best_day'][0]:%a %d %b} ({stats['best_day'][1]:+.1f}R) · worst "
+                       f"{stats['worst_day'][0]:%a %d %b} ({stats['worst_day'][1]:+.1f}R)")
+        outcomes = bt["status"].astype(str).value_counts()
+        st.markdown("**How calls ended**")
+        show_table(pd.DataFrame({"Result": [f"{STATUS_ICON.get(k, '')} {k}" for k in outcomes.index],
+                                 "Calls": outcomes.values}))
+
+    with st.expander(f"All {len(bt)} backtest calls"):
+        v = bt.sort_values("time", ascending=False).copy()
+        v["time"] = v["time"].dt.strftime("%d %b %H:%M")
+        v["status"] = [f"{STATUS_ICON.get(x, '')} {x}" for x in v["status"]]
+        show_table(v[["time", "symbol", "side", "entry", "stop", "target1", "target2", "status", "result_r",
+                      "reasons"]], column_config={
+            "time": "Time", "symbol": "Stock", "side": "Side",
+            "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
+            "stop": st.column_config.NumberColumn("Stop-loss", format="₹%.2f"),
+            "target1": st.column_config.NumberColumn("T1", format="₹%.2f"),
+            "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
+            "status": "Result", "result_r": st.column_config.NumberColumn("R", format="%+.1f"),
+            "reasons": "Why"})
+
+
 # ---------------------------------------------------------------- router
 if mode == "Live money flow":
     if refresh:
         st.fragment(run_every=refresh)(live_page)()
     else:
         live_page()
+elif mode == "📋 Trade calls":
+    if refresh:
+        st.fragment(run_every=refresh)(calls_page)()
+    else:
+        calls_page()
 elif mode == "Stock deep dive":
     if refresh:
         st.fragment(run_every=refresh)(deep_dive_page)()

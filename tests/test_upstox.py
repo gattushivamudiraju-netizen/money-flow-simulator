@@ -109,3 +109,13 @@ def test_provider_selection(monkeypatch):
     assert get_provider("yahoo").name.startswith("Upstox")       # old .env value still switches
     assert get_provider("auto").name.startswith("Upstox")
     assert get_provider("yahoo-only").name == "Yahoo Finance"
+
+
+def test_history_is_cached_and_only_today_refetched():
+    p = FakeUpstox()
+    p.get_bars(["SBIN", "M&M"], "5m", "5d")
+    first = len(p.urls)
+    p.get_bars(["SBIN", "M&M"], "5m", "5d")
+    second = len(p.urls) - first
+    assert first == 4 and second == 2                       # 2nd refresh: intraday only
+    assert all("/intraday/" in u for u in p.urls[first:])

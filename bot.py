@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from mfs import config
 from mfs.alerting import TelegramBot
-from mfs.telegram_bot import Scanner, handle_update
+from mfs.telegram_bot import Scanner, handle_update, register_commands
 
 WEBHOOK_PATH = "/telegram"
 
@@ -75,8 +75,9 @@ def serve() -> None:
         def log_message(self, fmt, *args):    # keep logs short, never print tokens
             sys.stderr.write("%s %s\n" % (self.command, self.path.split("?")[0]))
 
+    register_commands(bot)
     if public:
-        payload = {"url": public + WEBHOOK_PATH, "allowed_updates": ["message"]}
+        payload = {"url": public + WEBHOOK_PATH, "allowed_updates": ["message", "callback_query"]}
         if secret:
             payload["secret_token"] = secret
         try:
@@ -94,12 +95,12 @@ def serve() -> None:
 def poll() -> None:
     bot, scanner, owner = make_bot_and_scanner()
     bot._call("deleteWebhook", {"drop_pending_updates": False})
+    register_commands(bot)
     print("Bot is running on this PC. Message it in Telegram. Press Ctrl+C to stop.")
-    print("Note: while this runs, the Render copy won't receive messages; restart Render afterwards.")
     offset = None
     while True:
         try:
-            payload = {"timeout": 15, "allowed_updates": ["message"]}
+            payload = {"timeout": 15, "allowed_updates": ["message", "callback_query"]}
             if offset is not None:
                 payload["offset"] = offset
             updates = bot._call("getUpdates", payload).get("result", [])

@@ -48,17 +48,37 @@ class FakeBot:
     def __init__(self):
         self.chat_id = "999"
         self.sent = []
+        self.markups = []
+        self.edits = []
+        self.answers = []
 
-    def send(self, text):
+    def send(self, text, reply_markup=None):
         self.sent.append((self.chat_id, text))
+        self.markups.append(reply_markup)
         return "Sent"
+
+    def edit(self, message_id, text, reply_markup=None):
+        self.edits.append((message_id, text, reply_markup))
+
+    def answer_callback(self, cb_id, text=""):
+        self.answers.append(cb_id)
 
 
 LIVE = pd.Timestamp("2026-12-11 10:40", tz=IST)        # 30 min after the big bar (10:20)
 CLOSED = pd.Timestamp("2026-12-12 19:00", tz=IST)      # Saturday evening
 
 
+class FakeNews:
+    source = "FakeNews"
+
+    def get(self, symbols):
+        t = pd.Timestamp("2026-12-11 08:30", tz=IST)
+        return {s: [{"heading": f"{s} wins big order", "summary": "", "link": "https://example.com/n",
+                     "time": t}] for s in symbols if s != "TATAPOWER"}
+
+
 def scanner(clock=LIVE, **kw):
+    kw.setdefault("news", FakeNews())
     return Scanner(provider=FakeProvider(), clock=lambda: clock, **kw)
 
 
@@ -110,7 +130,7 @@ def test_reply_for_commands():
     assert "<b>SBIN</b>" in reply_for("/scan SBIN", s)
     assert "<b>SBIN</b>" in reply_for("sbin", s)          # plain symbol works
     assert "Top inflows" in reply_for("/top", s)
-    assert "didn't understand" in reply_for("/buyeverything now", s)
+    assert "didn't understand" in reply_for("/xyz abc", s)
 
 
 def test_handle_update_only_answers_owner():
@@ -158,8 +178,9 @@ def test_webhook_server_end_to_end(monkeypatch):
             break
         except Exception:
             time.sleep(0.1)
-    assert calls[0][0] == "setWebhook"
-    assert calls[0][1]["url"] == "https://example.onrender.com/telegram" and calls[0][1]["secret_token"] == "s3cret"
+    hook = [p for m, p, _ in calls if m == "setWebhook"][0]
+    assert hook["url"] == "https://example.onrender.com/telegram" and hook["secret_token"] == "s3cret"
+    assert any(m == "setMyCommands" for m, _, _ in calls)
 
     def post(secret):
         body = json.dumps({"message": {"chat": {"id": 555}, "text": "/top"}}).encode()
@@ -179,3 +200,95 @@ def test_webhook_server_end_to_end(monkeypatch):
         time.sleep(0.1)
     sends = [p for m, p, _ in calls if m == "sendMessage"]
     assert sends and sends[-1]["chat_id"] == "555" and "Top inflows" in sends[-1]["text"]
+
+
+def test_friendlier_messages():
+    s = scanner()
+    assert "<b>SBIN</b>" in reply_for("/sbin", s)              # slash + symbol
+    assert "<b>SBIN</b>" in reply_for("/SBIN@Hishiva_bot", s)
+    assert "<b>SBIN</b>" in reply_for("show SBIN", s)
+    assert "<b>SBIN</b>" in reply_for("check sbin", s)
+    assert "Strong BUY" in reply_for("Show stocks", s)
+    assert "Strong BUY" in reply_for("any buy signals now?", s)
+    assert "Top inflows" in reply_for("where is money flowing", s)
+    assert "didn't understand" in reply_for("hello there friend", s)
+
+
+def test_register_commands_menu():
+    from mfs.telegram_bot import COMMANDS, register_commands
+    calls = []
+
+    class B:
+        def _call(self, m, p=None):
+            calls.append((m, p))
+    register_commands(B())
+    assert calls == [("setMyCommands", {"commands": COMMANDS})]
+
+
+
+def test_calls_command_lists_plan_and_news():
+    text = reply_for("/calls", scanner())
+    assert "Calls" in text and "BUY SBIN" in text and "BUY TATAPOWER" in text
+    assert "Entry" in text and "SL" in text and "T1" in text and "T2" in text
+    assert "SBIN wins big order" in text and "HDFCBANK" not in text        # over ₹1,000
+    assert "2 calls" in text
+    assert "Calls" in reply_for("show me entry and targets", scanner())
+
+
+def test_news_command_and_stock_headlines():
+    s = scanner()
+    text = reply_for("/news sbin", s)
+    assert "SBIN news" in text and "wins big order" in text and "read</a>" in text
+    assert "No recent news" in reply_for("/news TATAPOWER", s)
+    assert "send /news SBIN" in reply_for("/news", s)
+    assert "Latest news" in s.stock("SBIN")
+    assert "SBIN news" in reply_for("sbin news", s)
+
+
+def test_calls_card_buttons_and_side_filter():
+    r = reply_for("📋 Calls", scanner())
+    assert "<pre>" in r and "Entry ₹" in r and "risk" in r
+    rows = r.markup["inline_keyboard"]
+    assert rows[0][0]["callback_data"] == "c:BUY" and "BUY (2)" in rows[0][0]["text"]
+    assert any(b["callback_data"] == "n:SBIN" for row in rows for b in row)
+    assert any(b["callback_data"] == "bt" for row in rows for b in row)
+    sell = reply_for("/calls sell", scanner())
+    assert "SELL calls" in sell and "0 calls" in sell
+
+
+def test_help_has_keyboard_and_buttons_route():
+    s = scanner()
+    h = reply_for("/start", s)
+    assert h.markup["keyboard"][0][0]["text"] == "📋 Calls"
+    assert "Backtest" in reply_for("📊 Backtest", s)
+    assert "Top inflows" in reply_for("💰 Top", s)
+    assert "Strong BUY" in reply_for("🔍 Scan", s)
+    assert "/scan" in reply_for("❓ Help", s)
+    assert "call stocks" in reply_for("📰 News", s) and "wins big order" in reply_for("📰 News", s)
+
+
+def test_backtest_reply():
+    r = reply_for("/backtest", scanner())
+    assert "Backtest" in r and "session" in r and "Total" in r and "<pre>" in r
+    assert "Brokerage" in r and r.markup["inline_keyboard"][0][0]["callback_data"] == "c:ALL"
+
+
+def test_button_taps():
+    s, bot = scanner(), FakeBot()
+    tap = lambda data, chat=555: {"callback_query": {"id": "q1", "data": data, "message": {  # noqa: E731
+        "message_id": 42, "chat": {"id": chat}}}}
+    assert handle_update(tap("c:BUY", chat=1), bot, s, "555") is False      # stranger
+    assert handle_update(tap("c:BUY"), bot, s, "555") is True
+    assert bot.answers == ["q1"] and bot.edits[0][0] == 42 and "BUY calls" in bot.edits[0][1]
+    handle_update(tap("n:SBIN"), bot, s, "555")
+    assert "SBIN news" in bot.sent[-1][1]
+    handle_update(tap("bt"), bot, s, "555")
+    assert "Backtest" in bot.sent[-1][1] and bot.markups[-1]["inline_keyboard"]
+    assert bot.chat_id == "999"
+
+
+def test_message_reply_sends_buttons():
+    s, bot = scanner(), FakeBot()
+    handle_update({"message": {"chat": {"id": 555}, "text": "/calls"}}, bot, s, "555")
+    assert bot.markups[0]["keyboard"]                      # bottom buttons with "Scanning…"
+    assert bot.markups[-1]["inline_keyboard"]              # filter / news buttons under the calls

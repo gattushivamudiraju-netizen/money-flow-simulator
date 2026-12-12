@@ -197,9 +197,24 @@ class TelegramBot:
                 return str(chat["id"])
         return ""
 
-    def send(self, text: str) -> str:
+    def send(self, text: str, reply_markup: dict | None = None) -> str:
         if not self.chat_id:
             raise ValueError("TELEGRAM_CHAT_ID must be set")
-        self._call("sendMessage", {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML",
-                                   "disable_web_page_preview": True})
+        payload = {"chat_id": self.chat_id, "text": text, "parse_mode": "HTML",
+                   "disable_web_page_preview": True}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        self._call("sendMessage", payload)
         return "Sent to Telegram"
+
+    def edit(self, message_id: int, text: str, reply_markup: dict | None = None) -> None:
+        """Replace the text (and buttons) of a message the bot sent earlier."""
+        payload = {"chat_id": self.chat_id, "message_id": message_id, "text": text, "parse_mode": "HTML",
+                   "disable_web_page_preview": True}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        self._call("editMessageText", payload)
+
+    def answer_callback(self, callback_id: str, text: str = "") -> None:
+        """Stop the loading spinner on a tapped button."""
+        self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})

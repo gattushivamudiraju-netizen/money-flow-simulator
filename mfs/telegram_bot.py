@@ -21,9 +21,12 @@ from typing import Callable
 import pandas as pd
 
 from .alerting import closed_bars
+from .calls import backtest_by_day, backtest_calls, backtest_stats, build_calls, scorecard, sparkline
+from .news import NewsFeed, age_text
 from .order_blocks import detect_order_blocks
 from .providers import get_provider
 from .signals import add_indicators, summarize
+from .trade_plan import STATUS_ICON, add_plans, plan_text
 from .trade_signals import SignalConfig, generate_signals
 from .universe import ALERT_SYMBOLS, sector_of
 
@@ -34,11 +37,59 @@ OHLCV = ["open", "high", "low", "close", "volume"]
 HELP = (
     "🤖 <b>Money Flow bot</b>\n\n"
     "/scan - Strong BUY / SELL signals right now (stocks under ₹{max_price:,.0f})\n"
-    "/scan SBIN - details for one stock\n"
+    "/scan SBIN - details for one stock (or just type IOC, SBIN...)\n"
     "/top - top money inflows and outflows\n"
+    "/calls - today's calls: entry, stop-loss, targets, result + news\n"
+    "/backtest - how the calls did over the last month\n"
+    "/news SBIN - latest news for a stock\n"
     "/help - this message\n\n"
+    "Or use the buttons below the chat box 👇\n\n"
     "<i>Indications for study only, not investment advice.</i>"
 )
+
+# Buttons that stay under the chat box
+MAIN_KEYBOARD = {
+    "keyboard": [[{"text": "📋 Calls"}, {"text": "📊 Backtest"}],
+                 [{"text": "🔍 Scan"}, {"text": "💰 Top"}],
+                 [{"text": "📰 News"}, {"text": "❓ Help"}]],
+    "resize_keyboard": True,
+    "is_persistent": True,
+    "input_field_placeholder": "Tap a button or type a stock, e.g. IOC",
+}
+
+
+class Reply(str):
+    """Reply text that can carry Telegram buttons (reply_markup)."""
+
+    def __new__(cls, text: str, markup: dict | None = None):
+        obj = str.__new__(cls, text)
+        obj.markup = markup
+        return obj
+
+
+def _btn(text: str, data: str) -> dict:
+    return {"text": text, "callback_data": data}
+
+
+def call_card(c: dict, now: pd.Timestamp) -> str:
+    """One call as a small card: header, aligned price block, result, headline."""
+    icon = "🟢" if c["side"] == "BUY" else "🔴"
+    star = " · ⭐ Strong" if c.get("strength") == "Strong" else ""
+    status = c.get("status") or "open"
+    res = c.get("result_r")
+    res_txt = f" · <b>{res:+.1f}R</b>" if res is not None and not pd.isna(res) and status != "open" else ""
+    lines = [f"{icon} <b>{c['side']} {html.escape(c['symbol'])}</b> · {c['time']:%H:%M}{star}",
+             "<pre>"
+             f"Entry ₹{c['entry']:,.2f}\n"
+             f"SL    ₹{c['stop']:,.2f}  risk {c['risk_pct']:.1f}%\n"
+             f"T1    ₹{c['target1']:,.2f}\n"
+             f"T2    ₹{c['target2']:,.2f}"
+             "</pre>",
+             f"{STATUS_ICON.get(status, '')} {html.escape(status)}{res_txt}"]
+    if c.get("headline"):
+        link = f' <a href="{html.escape(c["headline_link"])}">read</a>' if c.get("headline_link") else ""
+        lines.append(f"📰 {html.escape(c['headline'])} <i>({age_text(c['headline_time'], now)})</i>{link}")
+    return "\n".join(lines)
 
 
 def market_open(now: pd.Timestamp) -> bool:
@@ -51,7 +102,7 @@ class Scanner:
 
     def __init__(self, provider=None, interval_min: int = 5, max_price: float = 1000.0,
                  lookback_min: int = 60, cache_ttl: float = 120.0,
-                 clock: Callable[[], pd.Timestamp] | None = None):
+                 clock: Callable[[], pd.Timestamp] | None = None, news=None):
         self._provider = provider
         self.interval_min = interval_min
         self.max_price = max_price
@@ -60,6 +111,7 @@ class Scanner:
         self.clock = clock or (lambda: pd.Timestamp.now(tz=IST))
         self._cache: dict[tuple, tuple[float, dict]] = {}
         self._lock = threading.Lock()
+        self._news = news
 
     @property
     def provider(self):
@@ -68,15 +120,15 @@ class Scanner:
         return self._provider
 
     # ------------------------------------------------------------ data
-    def analyse(self, symbols: list[str]) -> dict[str, dict]:
+    def analyse(self, symbols: list[str], period: str = "5d") -> dict[str, dict]:
         """symbol -> {ind, blocks, signals, summary}, cached for cache_ttl seconds."""
-        key = tuple(symbols)
+        key = (tuple(symbols), period)
         with self._lock:
             hit = self._cache.get(key)
             if hit and time.monotonic() - hit[0] < self.cache_ttl:
                 return hit[1]
             now = self.clock()
-            raw = self.provider.get_bars(list(symbols), f"{self.interval_min}m", "5d")
+            raw = self.provider.get_bars(list(symbols), f"{self.interval_min}m", period)
             out = {}
             for sym, df in raw.items():
                 df = closed_bars(df, now, self.interval_min)
@@ -87,11 +139,136 @@ class Scanner:
                 out[sym] = {
                     "ind": ind,
                     "blocks": blocks,
-                    "signals": generate_signals(ind, blocks, SignalConfig()),
+                    "signals": add_plans(ind, generate_signals(ind, blocks, SignalConfig()), blocks),
                     "summary": summarize(sym, ind, sector_of(sym)),
                 }
             self._cache[key] = (time.monotonic(), out)
             return out
+
+    @property
+    def news(self):
+        if self._news is None:
+            self._news = NewsFeed()
+        return self._news
+
+    def headlines(self, symbol: str, n: int = 3) -> list[str]:
+        try:
+            items = self.news.get([symbol]).get(symbol, [])[:n]
+        except Exception:
+            return []
+        now = self.clock()
+        out = []
+        for it in items:
+            when = age_text(it["time"], now)
+            link = f' <a href="{html.escape(it["link"])}">read</a>' if it.get("link") else ""
+            out.append(f"📰 {html.escape(it['heading'])} <i>({when})</i>{link}")
+        return out
+
+    def calls(self, limit: int = 8, side: str = "ALL") -> Reply:
+        data = self.analyse(ALERT_SYMBOLS)
+        if not data:
+            return Reply("⚠️ Couldn't load market data right now. Try again in a minute.")
+        syms = [s for s, d in data.items() if not d["signals"].empty]
+        try:
+            news = self.news.get(syms) if syms else {}
+        except Exception:
+            news = {}
+        now = self.clock()
+        side = (side or "ALL").upper()
+        full = build_calls(data, max_price=self.max_price, strong_only=True, news=news, now=now)
+        tbl = full if side == "ALL" else full[full["side"] == side]
+        day = max(d["ind"].index[-1].date() for d in data.values())
+        sc = scorecard(tbl)
+        which = {"BUY": "BUY calls", "SELL": "SELL calls"}.get(side, "Calls")
+        wr = "—" if sc["win_rate"] is None else f"{sc['win_rate']:.0f}%"
+        lines = [f"📋 <b>{which}</b> · {day:%a %d %b}",
+                 f"<i>Strong signals · stocks under ₹{self.max_price:,.0f} · updated {now:%H:%M}</i>",
+                 "",
+                 f"<b>{sc['calls']} calls</b> · ⏳ {sc['open']} open · 🎯 {sc['targets']} target · "
+                 f"🛑 {sc['stops']} stop",
+                 f"Win rate {wr} · total <b>{sc['total_r']:+.1f}R</b>",
+                 "━━━━━━━━━━━━━━━"]
+        if tbl.empty:
+            lines.append("No Strong calls in this session yet.")
+        for _, c in tbl.head(limit).iterrows():
+            lines.append(call_card(c.to_dict(), now))
+            lines.append("")
+        if len(tbl) > limit:
+            lines.append(f"<i>+{len(tbl) - limit} more on the dashboard.</i>")
+        lines.append("<i>Exit: at SL, at T2, or 15:20 IST. After T1, move SL to entry.</i>")
+        lines.append("<i>Personal simulation only, not investment advice.</i>")
+
+        nb, ns = int((full["side"] == "BUY").sum()), int((full["side"] == "SELL").sum())
+        tick = lambda k: "✅ " if side == k else ""          # noqa: E731
+        rows = [[_btn(f"{tick('BUY')}🟢 BUY ({nb})", "c:BUY"), _btn(f"{tick('SELL')}🔴 SELL ({ns})", "c:SELL"),
+                 _btn(f"{tick('ALL')}📋 All", "c:ALL")]]
+        news_syms = list(dict.fromkeys(tbl.head(limit)["symbol"]))[:6]
+        for i in range(0, len(news_syms), 3):
+            rows.append([_btn(f"📰 {x}", f"n:{x}") for x in news_syms[i:i + 3]])
+        rows.append([_btn("📊 Backtest", "bt"), _btn("🔄 Refresh", f"c:{side}")])
+        return Reply("\n".join(lines).strip(), {"inline_keyboard": rows})
+
+    def backtest(self, period: str = "1mo") -> Reply:
+        """How the Strong calls did, session by session, over the loaded history."""
+        data = self.analyse(ALERT_SYMBOLS, period=period)
+        if not data:
+            return Reply("⚠️ Couldn't load market data right now. Try again in a minute.")
+        bt = backtest_calls(data, max_price=self.max_price, strong_only=True)
+        days = backtest_by_day(bt)
+        st = backtest_stats(bt)
+        lines = [f"📊 <b>Backtest</b> · last {st['sessions']} session{'s' if st['sessions'] != 1 else ''}",
+                 f"<i>Strong calls · stocks under ₹{self.max_price:,.0f} · same rules as /calls</i>", ""]
+        if bt.empty:
+            lines.append("No Strong calls in the loaded history.")
+            return Reply("\n".join(lines), {"inline_keyboard": [[_btn("📋 Calls", "c:ALL")]]})
+        wr = "—" if st["win_rate"] is None else f"{st['win_rate']:.0f}%"
+        avg = "—" if st["avg_r"] is None else f"{st['avg_r']:+.2f}R"
+        lines += [f"<b>Total {st['total_r']:+.1f}R</b> · {st['calls']} calls · win rate {wr}",
+                  f"Avg per call {avg} · biggest drop {st['max_dd_r']:.1f}R",
+                  f"Equity {sparkline(days['cum_r'])}", ""]
+        table = ["Day        Calls Tgt Stp     R"]
+        for _, d in days.tail(15).iterrows():
+            table.append(f"{d['date']:%a %d %b} {d['calls']:>5} {d['targets']:>3} {d['stops']:>3} "
+                         f"{d['total_r']:>+6.1f}")
+        table.append(f"{'Total':<10} {st['calls']:>5} {int(days['targets'].sum()):>3} "
+                     f"{int(days['stops'].sum()):>3} {st['total_r']:>+6.1f}")
+        lines.append("<pre>" + html.escape("\n".join(table)) + "</pre>")
+        for side_ in ("BUY", "SELL"):
+            b = st["by_side"].get(side_)
+            if b:
+                w = "—" if b["win_rate"] is None else f"{b['win_rate']:.0f}%"
+                icon = "🟢" if side_ == "BUY" else "🔴"
+                lines.append(f"{icon} {side_}: {b['calls']} calls · {b['total_r']:+.1f}R · win {w}")
+        if st["best_day"] and st["worst_day"]:
+            lines.append(f"Best day {st['best_day'][0]:%a %d %b} {st['best_day'][1]:+.1f}R · "
+                         f"worst {st['worst_day'][0]:%a %d %b} {st['worst_day'][1]:+.1f}R")
+        lines += ["", "<i>R = the amount risked per trade (entry to stop-loss). Brokerage, taxes and "
+                      "slippage are not included. Past results don't promise future ones.</i>"]
+        return Reply("\n".join(lines), {"inline_keyboard": [[_btn("📋 Calls", "c:ALL"),
+                                                               _btn("🔄 Refresh", "bt")]]})
+
+    def news_overview(self) -> Reply:
+        """Latest headline for each stock that has a call today."""
+        data = self.analyse(ALERT_SYMBOLS)
+        tbl = build_calls(data, max_price=self.max_price, strong_only=True) if data else pd.DataFrame()
+        syms = list(dict.fromkeys(tbl["symbol"]))[:9] if not tbl.empty else []
+        if not syms:
+            return Reply("Send /news and a stock name, e.g. /news SBIN")
+        lines = ["📰 <b>News for today's call stocks</b>", ""]
+        for sym in syms:
+            h = self.headlines(sym, n=1)
+            lines.append(f"<b>{html.escape(sym)}</b>: " + (h[0][2:] if h else "<i>no recent news</i>"))
+        lines += ["", "<i>Tap a stock for more headlines, or send /news SBIN.</i>"]
+        rows = [[_btn(f"📰 {x}", f"n:{x}") for x in syms[i:i + 3]] for i in range(0, len(syms), 3)]
+        return Reply("\n".join(lines), {"inline_keyboard": rows})
+
+    def news_for(self, symbol: str) -> str:
+        symbol = symbol.upper().replace(".NS", "")
+        items = self.headlines(symbol, n=6)
+        if not items:
+            return f"No recent news found for <b>{html.escape(symbol)}</b>."
+        src = getattr(self.news, "source", "news")
+        return f"📰 <b>{html.escape(symbol)} news</b> · {src}\n\n" + "\n\n".join(items)
 
     @property
     def source(self) -> str:
@@ -123,7 +300,9 @@ class Scanner:
             row = s.iloc[-1]
             item = {"symbol": sym, "side": row["side"], "time": row["time"], "price": float(row["price"]),
                     "reasons": row["reasons"], "strength": row["strength"],
-                    "rvol": float(d["ind"]["rvol"].iloc[int(row["idx"])])}
+                    "rvol": float(d["ind"]["rvol"].iloc[int(row["idx"])]),
+                    "plan": {c: row[c] for c in ("entry", "stop", "target1", "target2", "risk_pct",
+                                                 "status", "result_r")}}
             (strong if row["strength"] == "Strong" else normal).append(item)
 
         when = f"{now:%H:%M} IST" if live else f"market closed · last session {last_day:%a %d %b}"
@@ -139,7 +318,8 @@ class Scanner:
             for x in items:
                 icon = "🟢" if x["side"] == "BUY" else "🔴"
                 lines.append(f"{icon} <b>{x['side']}</b> {html.escape(x['symbol'])} ₹{x['price']:,.2f} · "
-                             f"{x['time']:%H:%M} · vol {x['rvol']:.1f}x\n    <i>{html.escape(x['reasons'])}</i>")
+                             f"{x['time']:%H:%M} · vol {x['rvol']:.1f}x\n    <i>{html.escape(x['reasons'])}</i>\n"
+                             f"    {plan_text(x['plan']).replace(chr(10), chr(10) + '    ')}")
             lines.append("")
 
         block("⭐ <b>Strong BUY</b>", [x for x in strong if x["side"] == "BUY"])
@@ -149,7 +329,9 @@ class Scanner:
             if normal:
                 lines.append("")
                 block("Other recent signals", normal, limit=3)
-        lines.append("<i>Not investment advice.</i>")
+        if strong or normal:
+            lines.append("<i>Exit: at SL, at T2, or 15:20 IST. After T1, move SL to entry.</i>")
+        lines.append("<i>Simulation levels, not investment advice.</i>")
         return "\n".join(lines).strip()
 
     def stock(self, symbol: str) -> str:
@@ -174,9 +356,14 @@ class Scanner:
             star = " ⭐ Strong" if last["strength"] == "Strong" else ""
             lines.append(f"\nLatest signal: {icon} <b>{last['side']}</b>{star} · "
                          f"{last['time']:%d %b %H:%M} · ₹{last['price']:,.2f}\n    "
-                         f"<i>{html.escape(last['reasons'])}</i>")
+                         f"<i>{html.escape(last['reasons'])}</i>\n"
+                         f"{plan_text(last.to_dict())}")
         else:
             lines.append("\nNo BUY / SELL signal in the loaded days.")
+        news_lines = self.headlines(symbol, n=2)
+        if news_lines:
+            lines.append("\nLatest news:")
+            lines += news_lines
         price = s["price"]
         active = [b for b in d["blocks"] if b.invalidated_at is None]
         active.sort(key=lambda b: abs((b.top + b.bottom) / 2 - price))
@@ -185,7 +372,8 @@ class Scanner:
             for b in active[:3]:
                 kind = "🟩 demand" if b.kind == "bullish" else "🟥 supply"
                 lines.append(f"{kind} ₹{b.bottom:,.2f}–{b.top:,.2f} ({b.status})")
-        lines.append(f"\n<i>{html.escape(self.source)} · not investment advice</i>")
+        lines.append("\n<i>Exit: at SL, at T2, or 15:20 IST. After T1, move SL to entry.</i>")
+        lines.append(f"<i>{html.escape(self.source)} · simulation levels, not investment advice</i>")
         return "\n".join(lines)
 
     def top(self, n: int = 5) -> str:
@@ -217,22 +405,88 @@ class Scanner:
 def reply_for(text: str, scanner: Scanner) -> str:
     """Turn a message into the reply text."""
     parts = (text or "").strip().split()
+    if len(parts) > 1 and not any(ch.isalnum() for ch in parts[0]):
+        parts = parts[1:]                          # button text like "📋 Calls"
     if not parts:
-        return HELP.format(max_price=scanner.max_price)
+        return Reply(HELP.format(max_price=scanner.max_price), MAIN_KEYBOARD)
     cmd = parts[0].lower().split("@")[0]
-    if cmd in ("/start", "/help", "help"):
-        return HELP.format(max_price=scanner.max_price)
+    if cmd in ("/start", "/help", "help", "/menu", "menu"):
+        return Reply(HELP.format(max_price=scanner.max_price), MAIN_KEYBOARD)
+    if cmd in ("/backtest", "backtest", "/bt"):
+        return scanner.backtest()
     if cmd in ("/scan", "scan"):
         return scanner.stock(parts[1]) if len(parts) > 1 else scanner.scan()
     if cmd in ("/top", "top"):
         return scanner.top()
-    if not cmd.startswith("/") and len(parts) == 1 and parts[0].replace("&", "").isalnum():
-        return scanner.stock(parts[0])          # just typing "SBIN" works too
-    return "I didn't understand that. Send /help for the commands."
+    if cmd in ("/calls", "calls", "/call", "call"):
+        side = parts[1].upper() if len(parts) > 1 and parts[1].upper() in ("BUY", "SELL") else "ALL"
+        return scanner.calls(side=side)
+    if cmd in ("/news", "news"):
+        return scanner.news_for(parts[1]) if len(parts) > 1 else scanner.news_overview()
+    words = " ".join(parts).lower()
+    # plain-language requests
+    if any(w in words for w in ("backtest", "back test", "performance", "how did", "past result")):
+        return scanner.backtest()
+    if any(w in words for w in ("call", "entry", "target", "stop loss", "stoploss", "exit")):
+        return scanner.calls()
+    if len(parts) == 2 and "news" in words:
+        other = parts[0] if parts[1].lower() == "news" else parts[1]
+        return scanner.news_for(other)
+    if any(w in words for w in ("flow", "money", "inflow", "outflow", "top")):
+        return scanner.top()
+    generic = {"stock", "stocks", "signal", "signals", "now", "today", "all", "me", "opportunity", "opportunities"}
+    if len(parts) == 2 and cmd in ("show", "check", "buy", "sell", "about") and parts[1].lower() not in generic:
+        return scanner.stock(parts[1])          # "show SBIN", "check ioc"
+    if any(w in words for w in ("scan", "signal", "buy", "sell", "stocks", "opportunit", "trade", "show")):
+        return scanner.scan()
+    # a stock symbol, with or without "/": SBIN, /ioc, m&m
+    if len(parts) == 1:
+        sym = cmd.lstrip("/")
+        if sym and sym.replace("&", "").replace("-", "").isalnum():
+            return scanner.stock(sym)
+    return "I didn't understand that. Send /help for the commands, or just type a stock name like IOC."
+
+
+COMMANDS = [
+    {"command": "scan", "description": "Strong BUY / SELL signals right now"},
+    {"command": "top", "description": "Top money inflows and outflows"},
+    {"command": "calls", "description": "Today's calls: entry, SL, targets, result, news"},
+    {"command": "backtest", "description": "How the calls did over the last month"},
+    {"command": "news", "description": "Latest news: /news SBIN"},
+    {"command": "help", "description": "How to use this bot"},
+]
+
+
+def register_commands(bot) -> None:
+    """Show the tappable command menu in Telegram."""
+    try:
+        bot._call("setMyCommands", {"commands": COMMANDS})
+    except Exception:
+        pass
+
+
+def _is_scan_like(text: str) -> bool:
+    t = text.strip().lower()
+    return not t.startswith(("/help", "/start", "help", "❓", "/menu", "menu"))
+
+
+def _send(bot, text: str, markup: dict | None = None) -> None:
+    if markup:
+        bot.send(text, reply_markup=markup)
+    else:
+        bot.send(text)
+
+
+def _send_reply(bot, reply) -> None:
+    chunks = _chunks(str(reply))
+    for i, chunk in enumerate(chunks):
+        _send(bot, chunk, getattr(reply, "markup", None) if i == len(chunks) - 1 else None)
 
 
 def handle_update(update: dict, bot, scanner: Scanner, owner_chat_id: str) -> bool:
-    """Process one Telegram update. Returns True if a reply was sent."""
+    """Process one Telegram update (a message or a button tap). Returns True if it was answered."""
+    if update.get("callback_query"):
+        return handle_button(update["callback_query"], bot, scanner, owner_chat_id)
     msg = update.get("message") or update.get("edited_message") or {}
     chat_id = str(msg.get("chat", {}).get("id", ""))
     text = msg.get("text")
@@ -241,14 +495,57 @@ def handle_update(update: dict, bot, scanner: Scanner, owner_chat_id: str) -> bo
     original = bot.chat_id
     bot.chat_id = chat_id
     try:
-        if text.strip().lower().split("@")[0].startswith(("/scan", "/top", "scan", "top")):
-            bot.send("⏳ Scanning…")
+        if _is_scan_like(text):
+            slow = "backtest" in text.lower() or text.lower().startswith("/bt")
+            _send(bot, "⏳ Running backtest… the first one takes about 30 s" if slow else "⏳ Scanning…",
+                  MAIN_KEYBOARD)
         try:
             reply = reply_for(text, scanner)
         except Exception as exc:                # never leave the user without an answer
             reply = f"⚠️ Something went wrong: {html.escape(str(exc))[:200]}"
-        for chunk in _chunks(reply):
-            bot.send(chunk)
+        _send_reply(bot, reply)
+        return True
+    finally:
+        bot.chat_id = original
+
+
+def handle_button(cb: dict, bot, scanner: Scanner, owner_chat_id: str) -> bool:
+    """A tap on one of the buttons under a message."""
+    msg = cb.get("message") or {}
+    chat_id = str(msg.get("chat", {}).get("id", ""))
+    if not chat_id or chat_id != str(owner_chat_id):
+        return False
+    data = cb.get("data") or ""
+    answer = getattr(bot, "answer_callback", None)
+    if answer:
+        try:
+            answer(cb.get("id", ""), "Loading…")
+        except Exception:
+            pass
+    original = bot.chat_id
+    bot.chat_id = chat_id
+    try:
+        try:
+            if data.startswith("c:"):
+                reply = scanner.calls(side=data[2:])
+                edit = getattr(bot, "edit", None)
+                if edit and msg.get("message_id") and len(reply) <= 4000:
+                    try:
+                        edit(msg["message_id"], str(reply), reply.markup)    # update the same message
+                        return True
+                    except Exception as exc:
+                        if "not modified" in str(exc):
+                            return True
+                _send_reply(bot, reply)
+            elif data.startswith("n:"):
+                _send_reply(bot, scanner.news_for(data[2:]))
+            elif data == "bt":
+                _send(bot, "⏳ Running backtest… the first one takes about 30 s")
+                _send_reply(bot, scanner.backtest())
+            else:
+                return False
+        except Exception as exc:
+            _send(bot, f"⚠️ Something went wrong: {html.escape(str(exc))[:200]}")
         return True
     finally:
         bot.chat_id = original
