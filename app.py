@@ -4,6 +4,7 @@ Run:  streamlit run app.py
 """
 from __future__ import annotations
 
+import html as htmllib
 import os
 from datetime import datetime
 
@@ -667,6 +668,97 @@ def calls_page() -> None:
         calls_today(analysed, data, max_px, strong_only, side, show_news)
 
 
+CARD_CSS = """
+<style>
+.mf-strip{display:flex;flex-wrap:wrap;gap:10px;margin:6px 0 14px}
+.mf-stat{flex:1 1 120px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);
+  border-radius:12px;padding:10px 14px}
+.mf-stat .k{font-size:.78rem;opacity:.7}.mf-stat .v{font-size:1.45rem;font-weight:700;margin-top:2px}
+.mf-pos{color:#26a69a}.mf-neg{color:#ef5350}
+.mf-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mf-side{font-weight:800;font-size:.8rem;padding:3px 10px;border-radius:999px;letter-spacing:.5px}
+.mf-buy{background:rgba(38,166,154,.18);color:#4dd0c4;border:1px solid rgba(38,166,154,.5)}
+.mf-sell{background:rgba(239,83,80,.16);color:#ff7b78;border:1px solid rgba(239,83,80,.5)}
+.mf-sym{font-size:1.35rem;font-weight:800}
+.mf-time{opacity:.65;font-size:.85rem}
+.mf-badge{margin-left:auto;font-size:.8rem;font-weight:700;padding:3px 10px;border-radius:8px;
+  background:rgba(255,255,255,.07)}
+.mf-b-win{background:rgba(38,166,154,.2);color:#4dd0c4}.mf-b-loss{background:rgba(239,83,80,.2);color:#ff7b78}
+.mf-b-open{background:rgba(66,165,245,.18);color:#7cc0ff}
+.mf-bar{position:relative;height:8px;border-radius:6px;margin:16px 4px 6px;
+  background:linear-gradient(90deg,rgba(239,83,80,.55) 0%,rgba(239,83,80,.25) 33.3%,
+  rgba(38,166,154,.25) 33.3%,rgba(38,166,154,.6) 100%)}
+.mf-tick{position:absolute;top:-4px;width:2px;height:16px;background:rgba(255,255,255,.55)}
+.mf-now{position:absolute;top:-6px;width:20px;height:20px;margin-left:-10px;border-radius:50%;
+  background:#fff;border:3px solid #42a5f5;box-shadow:0 0 0 3px rgba(66,165,245,.25)}
+.mf-levels{display:grid;grid-template-columns:repeat(auto-fit,minmax(78px,1fr));gap:6px;margin-top:10px}
+.mf-lv{border-radius:10px;padding:6px 4px;background:rgba(255,255,255,.04);text-align:center;min-width:0}
+.mf-lv .k{font-size:.72rem;opacity:.75;white-space:nowrap}.mf-lv .v{font-weight:700;font-size:.92rem;white-space:nowrap}
+.mf-lv.sl{border:1px solid rgba(239,83,80,.45)}.mf-lv.en{border:1px solid rgba(255,255,255,.35)}
+.mf-lv.t{border:1px solid rgba(38,166,154,.45)}
+.mf-meta{font-size:.82rem;opacity:.8;margin-top:8px}
+.mf-why{font-size:.82rem;opacity:.75;margin-top:4px}
+.mf-news{font-size:.84rem;margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.035)}
+.mf-news a{text-decoration:none}
+</style>
+"""
+
+
+def _stat(k, v, cls=""):
+    return f'<div class="mf-stat"><div class="k">{k}</div><div class="v {cls}">{v}</div></div>'
+
+
+def call_card_html(c, last_price, now) -> str:
+    """HTML for one call: side, stock, result badge, stop-loss→target bar, levels, news."""
+    e = htmllib.escape
+    buy = c["side"] == "BUY"
+    status = str(c["status"])
+    res = c["result_r"]
+    done = pd.notna(res)
+    if status.startswith("T") or (done and res > 0):
+        bcls = "mf-b-win"
+    elif status == "stop hit" or (done and res < 0):
+        bcls = "mf-b-loss"
+    elif status in ("open", "T1 hit"):
+        bcls = "mf-b-open"
+    else:
+        bcls = ""
+    badge = f"{STATUS_ICON.get(status, '')} {e(status)}" + (f" · {res:+.1f}R" if done else "")
+    # position on the bar: SL = 0%, entry = 33%, T1 = 67%, T2 = 100% (same for BUY and SELL)
+    price = float(c["exit_price"]) if done and pd.notna(c["exit_price"]) else float(last_price)
+    span = float(c["target2"] - c["stop"])
+    pos = 0.5 if span == 0 else (price - float(c["stop"])) / span
+    pos = min(max(pos, 0.0), 1.0) * 100
+    star = " · ⭐ Strong" if c["strength"] == "Strong" else ""
+    news_html = ""
+    if c["headline"]:
+        link = f' · <a href="{e(c["headline_link"])}" target="_blank">read ↗</a>' if c["headline_link"] else ""
+        news_html = (f'<div class="mf-news">📰 {e(c["headline"])} '
+                     f'<span style="opacity:.6">({e(age_text(c["headline_time"], now))})</span>{link}</div>')
+    now_label = "exit" if done else "now"
+    return f"""
+<div class="mf-head">
+  <span class="mf-side {'mf-buy' if buy else 'mf-sell'}">{'▲ BUY' if buy else '▼ SELL'}</span>
+  <span class="mf-sym">{e(c['symbol'])}</span>
+  <span class="mf-time">{c['time']:%H:%M}{star}</span>
+  <span class="mf-badge {bcls}">{badge}</span>
+</div>
+<div class="mf-bar" title="Stop-loss → Entry → Target 1 → Target 2">
+  <div class="mf-tick" style="left:33.3%"></div><div class="mf-tick" style="left:66.6%"></div>
+  <div class="mf-now" style="left:{pos:.1f}%" title="{now_label} ₹{price:,.2f}"></div>
+</div>
+<div class="mf-levels">
+  <div class="mf-lv sl"><div class="k">🛑 SL</div><div class="v">₹{c['stop']:,.2f}</div></div>
+  <div class="mf-lv en"><div class="k">Entry</div><div class="v">₹{c['entry']:,.2f}</div></div>
+  <div class="mf-lv t"><div class="k">🎯 T1</div><div class="v">₹{c['target1']:,.2f}</div></div>
+  <div class="mf-lv t"><div class="k">🎯 T2</div><div class="v">₹{c['target2']:,.2f}</div></div>
+</div>
+<div class="mf-meta">Risk {c['risk_pct']:.2f}% · {now_label} ₹{price:,.2f}</div>
+<div class="mf-why">Why: {e(str(c['reasons']))}</div>
+{news_html}
+"""
+
+
 def calls_today(analysed, data, max_px, strong_only, side, show_news) -> None:
     now = pd.Timestamp.now(tz=IST)
     news, news_err = {}, ""
@@ -682,77 +774,81 @@ def calls_today(analysed, data, max_px, strong_only, side, show_news) -> None:
         got = sum(1 for v in news.values() if v)
         st.caption(f"📰 News found for {got} stock(s)" + (f" · {news_err}, Yahoo used as backup" if news_err else ""))
 
+    st.markdown(CARD_CSS, unsafe_allow_html=True)
     sc = scorecard(calls)
-    m = st.columns(6)
-    m[0].metric("Calls", sc["calls"])
-    m[1].metric("⏳ Open", sc["open"])
-    m[2].metric("🎯 Target hit", sc["targets"])
-    m[3].metric("🛑 Stop hit", sc["stops"])
-    m[4].metric("Win rate", "—" if sc["win_rate"] is None else f"{sc['win_rate']:.0f}%")
-    m[5].metric("Total", f"{sc['total_r']:+.1f} R")
-    st.caption("1R = the amount risked (entry − stop-loss). Exit rule: at SL, at T2, or 15:20 IST; after T1 is "
-               "hit, move the SL to entry.")
+    wr = "—" if sc["win_rate"] is None else f"{sc['win_rate']:.0f}%"
+    tot_cls = "mf-pos" if sc["total_r"] > 0 else "mf-neg" if sc["total_r"] < 0 else ""
+    st.markdown('<div class="mf-strip">' + "".join([
+        _stat("Calls", sc["calls"]), _stat("⏳ Open", sc["open"]),
+        _stat("🎯 Target hit", sc["targets"], "mf-pos"), _stat("🛑 Stop hit", sc["stops"], "mf-neg"),
+        _stat("Win rate", wr), _stat("Total", f"{sc['total_r']:+.1f}R", tot_cls)]) + "</div>",
+        unsafe_allow_html=True)
 
     if calls.empty:
         st.info("No calls in this session with the current filters.")
         return
 
-    view = calls.copy()
-    view["call"] = [("🟢 " if s_ == "BUY" else "🔴 ") + s_ + (" ⭐" if st_ == "Strong" else "")
-                    for s_, st_ in zip(view["side"], view["strength"])]
-    view["time"] = view["time"].dt.strftime("%H:%M")
-    view["status"] = [f"{STATUS_ICON.get(x, '')} {x}" for x in view["status"]]
-    view["result_r"] = [None if pd.isna(r) else f"{r:+.1f}R" for r in view["result_r"]]
-    view["news"] = [f"📰 {h}" if h else "" for h in view["headline"]]
-    show_table(view[["time", "symbol", "call", "entry", "stop", "target1", "target2", "risk_pct", "status",
-                     "result_r", "news", "headline_link"]],
-               column_config={
-                   "time": "Time", "symbol": "Stock", "call": "Call",
-                   "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
-                   "stop": st.column_config.NumberColumn("Stop-loss", format="₹%.2f"),
-                   "target1": st.column_config.NumberColumn("Target 1", format="₹%.2f"),
-                   "target2": st.column_config.NumberColumn("Target 2", format="₹%.2f"),
-                   "risk_pct": st.column_config.NumberColumn("Risk %", format="%.2f%%"),
-                   "status": "Result", "result_r": "R",
-                   "news": st.column_config.TextColumn("Latest news", width="large"),
-                   "headline_link": st.column_config.LinkColumn("Article", display_text="open"),
-               })
+    c1, c2 = st.columns([2, 1])
+    order = c1.radio("Sort", ["Newest", "Open first", "Best result", "Worst result"], horizontal=True,
+                     key="calls_sort", label_visibility="collapsed")
+    layout = c2.radio("View", ["🃏 Cards", "📋 Table"], horizontal=True, key="calls_view",
+                      label_visibility="collapsed")
+    if order == "Open first":
+        calls = calls.assign(_o=~calls["status"].isin(["open", "T1 hit"])).sort_values(
+            ["_o", "time"], ascending=[True, False]).drop(columns="_o")
+    elif order == "Best result":
+        calls = calls.sort_values("result_r", ascending=False, na_position="last")
+    elif order == "Worst result":
+        calls = calls.sort_values("result_r", ascending=True, na_position="last")
 
-    st.subheader("Call details")
-    for i, c_ in calls.head(15).iterrows():
-        icon = "🟢" if c_["side"] == "BUY" else "🔴"
-        title = (f"{icon} {c_['side']} {c_['symbol']} · {c_['time']:%H:%M} · Entry ₹{c_['entry']:,.2f} · "
-                 f"SL ₹{c_['stop']:,.2f} · T1 ₹{c_['target1']:,.2f} · T2 ₹{c_['target2']:,.2f} · "
-                 f"{STATUS_ICON.get(c_['status'], '')} {c_['status']}")
-        with st.expander(title):
-            a, b = st.columns([3, 2])
-            with a:
-                st.markdown(f"**Why:** {c_['reasons']}")
-                st.markdown(f"**Plan:** enter ₹{c_['entry']:,.2f} · stop-loss ₹{c_['stop']:,.2f} "
-                            f"(risk {c_['risk_pct']:.2f}%) · target 1 ₹{c_['target1']:,.2f} · "
-                            f"target 2 ₹{c_['target2']:,.2f}")
-                st.markdown("**Exit:** at the stop-loss, at target 2, or at 15:20 IST. After target 1, move the "
-                            "stop-loss to the entry price.")
-                if pd.notna(c_["result_r"]):
-                    st.markdown(f"**Result so far:** {c_['status']} at ₹{c_['exit_price']:,.2f} "
-                                f"({c_['result_r']:+.1f}R)")
-                if st.toggle("Show chart", key=f"call_chart_{i}"):
-                    d_ = analysed[c_["symbol"]]
+    if layout == "📋 Table":
+        view = calls.copy()
+        view["call"] = [("🟢 " if s_ == "BUY" else "🔴 ") + s_ for s_ in view["side"]]
+        view["time"] = view["time"].dt.strftime("%H:%M")
+        view["status"] = [f"{STATUS_ICON.get(x, '')} {x}" for x in view["status"]]
+        show_table(view[["time", "symbol", "call", "entry", "stop", "target1", "target2", "risk_pct", "status",
+                         "result_r", "headline", "headline_link"]],
+                   column_config={
+                       "time": "Time", "symbol": "Stock", "call": "Call",
+                       "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
+                       "stop": st.column_config.NumberColumn("Stop-loss", format="₹%.2f"),
+                       "target1": st.column_config.NumberColumn("Target 1", format="₹%.2f"),
+                       "target2": st.column_config.NumberColumn("Target 2", format="₹%.2f"),
+                       "risk_pct": st.column_config.NumberColumn("Risk %", format="%.2f%%"),
+                       "status": "Result", "result_r": st.column_config.NumberColumn("R", format="%+.1f"),
+                       "headline": st.column_config.TextColumn("Latest news", width="large"),
+                       "headline_link": st.column_config.LinkColumn("Article", display_text="open"),
+                   })
+    else:
+        shown = calls.head(24)
+        cols = st.columns(2)
+        for n, (i, c_) in enumerate(shown.iterrows()):
+            d_ = analysed[c_["symbol"]]
+            with cols[n % 2].container(border=True):
+                st.markdown(call_card_html(c_, d_["ind"]["close"].iloc[-1], now), unsafe_allow_html=True)
+                b1, b2 = st.columns(2)
+                items = news.get(c_["symbol"], [])[:5]
+                with b1.popover(f"📰 News ({len(items)})"):
+                    if not items:
+                        st.caption("No recent news found.")
+                    for n_ in items:
+                        link = f" · [read]({n_['link']})" if n_.get("link") else ""
+                        st.markdown(f"**{n_['heading']}**  \n<small>{age_text(n_['time'], now)}{link}</small>",
+                                    unsafe_allow_html=True)
+                show_chart = b2.toggle("📈 Chart", key=f"call_chart_{i}")
+                if show_chart:
                     sess = last_session(d_["ind"])
                     one = d_["signals"][d_["signals"]["time"] == c_["time"]]
                     show_fig(price_chart(sess, [x for x in d_["blocks"] if x.invalidated_at is None
                                                 or x.invalidated_at >= sess.index[0]],
-                                         f"{c_['symbol']} · {interval}", clip_start=sess.index[0], height=520,
+                                         f"{c_['symbol']} · {interval}", clip_start=sess.index[0], height=420,
                                          signals=one), f"call_fig_{i}")
-            with b:
-                items = news.get(c_["symbol"], [])[:5]
-                st.markdown("**Latest news**")
-                if not items:
-                    st.caption("No recent news found.")
-                for n_ in items:
-                    when = age_text(n_["time"], now)
-                    link = f" · [read]({n_['link']})" if n_.get("link") else ""
-                    st.markdown(f"📰 {n_['heading']}  \n<small>{when}{link}</small>", unsafe_allow_html=True)
+        if len(calls) > len(shown):
+            st.caption(f"Showing {len(shown)} of {len(calls)} calls. Switch to 📋 Table to see all.")
+    st.caption("The bar runs from the 🛑 stop-loss (left) through the entry and Target 1 to Target 2 (right); the "
+               "dot is the latest price, or the exit price once the trade is closed. Exit rule: at the stop-loss, "
+               "at Target 2, or at 15:20 IST; after Target 1, move the stop-loss to the entry price. "
+               "1R = the amount risked. Personal simulation only, not investment advice.")
 
 
 def backtest_tab(analysed, data, max_px, strong_only, side) -> None:

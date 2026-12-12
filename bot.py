@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -92,7 +93,39 @@ def serve() -> None:
 
 
 # ---------------------------------------------------------------- polling (PC)
+LOCK_PORT = 47653          # a local port used only to stop two bots running at once
+_lock_socket = None
+
+
+def single_instance() -> bool:
+    """True if no other copy of the bot is running on this PC."""
+    global _lock_socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", LOCK_PORT))
+    except OSError:
+        s.close()
+        return False
+    _lock_socket = s                      # keep it open for as long as the bot runs
+    return True
+
+
+def log_to_file(path: str, max_bytes: int = 1_000_000) -> None:
+    """Send all output to a log file (used when the bot runs hidden)."""
+    try:
+        if os.path.exists(path) and os.path.getsize(path) > max_bytes:
+            os.replace(path, path + ".old")
+    except OSError:
+        pass
+    f = open(path, "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stderr = f
+
+
 def poll() -> None:
+    if not single_instance():
+        print("The bot is already running on this PC. Not starting a second copy.")
+        return
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), "starting")
     bot, scanner, owner = make_bot_and_scanner()
     bot._call("deleteWebhook", {"drop_pending_updates": False})
     register_commands(bot)
@@ -110,12 +143,15 @@ def poll() -> None:
         except KeyboardInterrupt:
             break
         except Exception as exc:
-            print(f"Connection problem ({exc}); retrying in 5 s")
+            print(time.strftime("%Y-%m-%d %H:%M:%S"), f"Connection problem ({exc}); retrying in 5 s")
             time.sleep(5)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--poll", action="store_true", help="run on a PC without a public address")
+    ap.add_argument("--log", help="write output to this file instead of the screen")
     args = ap.parse_args()
+    if args.log:
+        log_to_file(args.log)
     poll() if args.poll else serve()

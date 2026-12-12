@@ -25,3 +25,7 @@ test_telegram.log
 
 # downloaded instrument lists
 .cache/
+
+# bot log
+bot.log
+bot.log.old
