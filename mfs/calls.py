@@ -87,10 +87,12 @@ def entry_state(status: str, side: str, entry: float, stop: float, last_price: f
 
 def build_calls(analysed: dict[str, dict], session_date=None, max_price: float | None = 1000.0,
                 strong_only: bool = True, news: dict[str, list[dict]] | None = None,
-                now: pd.Timestamp | None = None, min_target: float | None = None) -> pd.DataFrame:
+                now: pd.Timestamp | None = None, min_target: float | None = None,
+                live_prices: dict[str, float] | None = None) -> pd.DataFrame:
     """analysed: {symbol: {"ind": DataFrame, "signals": signals-with-plans DataFrame}}.
 
     Only stocks that usually move enough in a day to reach the minimum target are included.
+    live_prices ({symbol: last traded price}) replaces the last candle close when given.
     """
     if not analysed:
         return pd.DataFrame(columns=CALL_COLS)
@@ -101,7 +103,7 @@ def build_calls(analysed: dict[str, dict], session_date=None, max_price: float |
         sigs = d.get("signals")
         if sigs is None or sigs.empty:
             continue
-        price = float(d["ind"]["close"].iloc[-1])
+        price = float((live_prices or {}).get(sym) or d["ind"]["close"].iloc[-1])
         if max_price and price >= max_price:
             continue
         if not can_reach(d["ind"], min_target):

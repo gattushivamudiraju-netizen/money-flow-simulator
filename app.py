@@ -24,6 +24,7 @@ from mfs.simulation import BacktestConfig, backtest_order_blocks, equity_curve, 
 from mfs.trade_plan import STATUS_ICON, add_plans
 from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
 from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
+from mfs.livefeed import LiveFeed, live_bars
 from mfs.river import money_river_html, river_frames, river_items
 from mfs.visuals import sector_race_frames, sector_race_html, ticker_html, ticker_items
 from mfs.calls import (ENTRY_STATES, can_reach, compare_targets, day_range, entry_state, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
@@ -242,7 +243,53 @@ _market_hours = _now.weekday() < 5 and dtime(9, 10) <= _now.time() <= dtime(15, 
 if refresh and not _market_hours:
     refresh = 0                      # nothing new to fetch while the market is closed: don't restart the page
     st.sidebar.caption("⏸ Auto refresh is paused while the market is closed. It restarts by itself at 9:15.")
-st.sidebar.caption(f"Data: {provider.name}. Quotes may be delayed. For learning and research only, not investment advice.")
+
+
+@st.cache_resource(show_spinner=False)
+def get_feed() -> LiveFeed | None:
+    """One shared live-price connection for the whole dashboard (Upstox allows 2 per user)."""
+    token = config.get("UPSTOX_ANALYTICS_TOKEN")
+    if not token:
+        return None
+    try:
+        from mfs.providers.upstox import UpstoxProvider
+        smap = UpstoxProvider(token).symbol_map()
+    except Exception:
+        return None
+    universe = sorted(set(ALERT_SYMBOLS) | {s_ for sec_ in SECTORS.values() for s_ in sec_})
+    return LiveFeed(token, {s_: smap[s_] for s_ in universe if s_ in smap}).start()
+
+
+feed = get_feed()
+LIVE_EVERY = 2 if (feed is not None and feed.is_live) else None      # seconds between live price updates
+
+
+def live_prices() -> dict[str, dict]:
+    return feed.prices() if feed is not None else {}
+
+
+def flash_of(sym: str, prices: dict | None = None) -> str:
+    """'up' / 'down' if this stock's price just changed (for the green/red flash), else ''."""
+    p = (prices if prices is not None else live_prices()).get(sym)
+    if not p or not p.get("prev") or p["ltp"] == p["prev"] or p.get("age_s", 99) > 3:
+        return ""
+    return "up" if p["ltp"] > p["prev"] else "down"
+
+
+if feed is None:
+    st.sidebar.caption("⚪ Live prices off (needs the Upstox token).")
+else:
+    fs_ = feed.status()
+    if fs_["state"] == "connected" and LIVE_EVERY:
+        age_ = fs_["last_tick_age"]
+        st.sidebar.caption(f"🟢 **Live prices** · {fs_['stocks']} stocks streaming"
+                           + (f" · last tick {age_:.0f}s ago" if age_ is not None else ""))
+    elif fs_["state"] in ("closed-market", "connected"):
+        st.sidebar.caption(f"🌙 Live prices start at 9:15 · showing last traded prices ({fs_['stocks']} stocks).")
+    else:
+        st.sidebar.caption("🟡 Connecting to live prices…" + (f" ({fs_['error']})" if fs_["error"] else ""))
+st.sidebar.caption(f"Data: {provider.name}. Candles refresh every couple of minutes; live prices stream from "
+                   "Upstox. For learning and research only, not investment advice.")
 
 if not symbols:
     st.info("Pick at least one sector in the sidebar.")
@@ -359,7 +406,7 @@ def live_page() -> None:
                 row.update(plan_entry=float(last["entry"]), plan_stop=float(last["stop"]),
                            plan_t1=float(last["target1"]), plan_t2=float(last["target2"]),
                            plan_risk=float(last["risk_pct"]), plan_status=str(last["status"]),
-                           plan_state=state_, plan_move=move_)
+                           plan_state=state_, plan_move=move_, plan_time=last["time"])
         else:
             row["signal"], row["signal_side"] = "—", ""
         rows.append(row)
@@ -445,85 +492,92 @@ def live_page() -> None:
     st.caption("Tile size = turnover, colour = money-flow score (green = being bought, red = being sold), "
                "▲▼ = latest signal. Hover a tile for details.")
 
-    # ---- only the stocks worth watching: clear accumulation or distribution
-    def watch_list(part: pd.DataFrame, buying: bool) -> str:
-        if part.empty:
-            return '<div class="fl-empty">None right now</div>'
-        rows_html = []
-        for _, r in part.iterrows():
-            w = min(100.0, abs(float(r["score"])))
-            chg_cls = "mf-pos" if r["change_pct"] >= 0 else "mf-neg"
-            flow_cls = "mf-pos" if r["net_flow_cr"] >= 0 else "mf-neg"
-            sig_side = str(r.get("signal_side") or "")
-            sig = str(r.get("signal") or "—")
-            agrees = (sig_side == "BUY" and buying) or (sig_side == "SELL" and not buying)
-            sig_html = "" if sig == "—" else (
-                f'<span class="fl-sig">{e(sig)}</span>' + (' <span class="fl-ok">✅ signal agrees</span>' if agrees else ""))
-            plan_html = ""
-            if agrees and pd.notna(r.get("plan_entry")):
-                state = str(r.get("plan_state") or "")
-                mv = r.get("plan_move")
-                mv_txt = "" if mv is None or pd.isna(mv) else f" · {mv:+.1f}R {'in favour' if mv >= 0 else 'against'}"
-                if state == "ready":
-                    banner = (f'<div class="mf-ready">🟢 READY TO ENTER · {"buy" if buying else "sell"} near '
-                              f'₹{r["plan_entry"]:,.2f}</div>')
-                elif state in ENTRY_STATES and ENTRY_STATES[state]:
-                    banner = f'<div class="mf-state">{e(ENTRY_STATES[state])}</div>'
-                else:
-                    res = str(r.get("plan_status") or "")
-                    banner = f'<div class="mf-state">{e(STATUS_ICON.get(res, ""))} trade {e(res)}</div>'
-                plan_html = f"""{banner}
-  <div class="mf-price"><span class="lbl">Now</span><span class="ltp">₹{r['price']:,.2f}</span>
-    <span class="{'mf-pos' if (mv is not None and not pd.isna(mv) and mv >= 0) else 'mf-neg'}">{r['price'] - r['plan_entry']:+,.2f} vs entry{mv_txt}</span></div>
-  <div class="mf-levels">
-    <div class="mf-lv sl"><div class="k">🛑 SL (exit)</div><div class="v">₹{r['plan_stop']:,.2f}</div></div>
-    <div class="mf-lv en"><div class="k">Entry</div><div class="v">₹{r['plan_entry']:,.2f}</div></div>
-    <div class="mf-lv t"><div class="k">🎯 T1</div><div class="v">₹{r['plan_t1']:,.2f}</div></div>
-    <div class="mf-lv t"><div class="k">🎯 T2</div><div class="v">₹{r['plan_t2']:,.2f}</div></div>
-  </div>
-  <div class="fl-meta">Risk {r['plan_risk']:.2f}% · exit at SL, at T2 or 15:20 · after T1 move SL to entry</div>"""
-            rows_html.append(f"""
-<div class="fl-row{' fl-plan' if plan_html else ''}">
-  <div class="fl-top"><span class="fl-sym">{e(r['symbol'])}</span><span class="fl-sec">{e(r['sector'])}</span>
-    <span class="fl-val {'mf-pos' if buying else 'mf-neg'}">score {r['score']:+.0f}</span></div>
-  <div class="fl-track"><div class="fl-fill {'in' if buying else 'out'}" style="width:{w:.0f}%"></div></div>
-  <div class="fl-meta">₹{r['price']:,.2f} · <span class="{chg_cls}">{r['change_pct']:+.2f}%</span> ·
-    flow <span class="{flow_cls}">{fmt_cr(r['net_flow_cr'])}</span> · vol {r['rvol']:.1f}x ·
-    moves ~₹{r['day_rng']:,.1f}/day {sig_html}</div>{plan_html}
-</div>""")
-        return "".join(rows_html)
+    def watch_section() -> None:
+        """Redraws every 2 seconds while live prices stream (the river and heatmap above stay put)."""
+        now_w = pd.Timestamp.now(tz=IST)
+        tbl_ = apply_live(tbl, live_prices(), now_w)
+        live_lbl = '<span class="live-dot"></span>LIVE' if LIVE_EVERY else "Now"
+        # ---- only the stocks worth watching: clear accumulation or distribution
+        def watch_list(part: pd.DataFrame, buying: bool) -> str:
+            if part.empty:
+                return '<div class="fl-empty">None right now</div>'
+            rows_html = []
+            for _, r in part.iterrows():
+                w = min(100.0, abs(float(r["score"])))
+                chg_cls = "mf-pos" if r["change_pct"] >= 0 else "mf-neg"
+                flow_cls = "mf-pos" if r["net_flow_cr"] >= 0 else "mf-neg"
+                sig_side = str(r.get("signal_side") or "")
+                sig = str(r.get("signal") or "—")
+                agrees = (sig_side == "BUY" and buying) or (sig_side == "SELL" and not buying)
+                sig_html = "" if sig == "—" else (
+                    f'<span class="fl-sig">{e(sig)}</span>' + (' <span class="fl-ok">✅ signal agrees</span>' if agrees else ""))
+                plan_html = ""
+                if agrees and pd.notna(r.get("plan_entry")):
+                    state = str(r.get("plan_state") or "")
+                    mv = r.get("plan_move")
+                    mv_txt = "" if mv is None or pd.isna(mv) else f" · {mv:+.1f}R {'in favour' if mv >= 0 else 'against'}"
+                    if state == "ready":
+                        banner = (f'<div class="mf-ready">🟢 READY TO ENTER · {"buy" if buying else "sell"} near '
+                                  f'₹{r["plan_entry"]:,.2f}</div>')
+                    elif state in ENTRY_STATES and ENTRY_STATES[state]:
+                        banner = f'<div class="mf-state">{e(ENTRY_STATES[state])}</div>'
+                    else:
+                        res = str(r.get("plan_status") or "")
+                        banner = f'<div class="mf-state">{e(STATUS_ICON.get(res, ""))} trade {e(res)}</div>'
+                    plan_html = f"""{banner}
+      <div class="mf-price"><span class="lbl">{live_lbl}</span><span class="ltp{" tick-" + r["flash"] if r.get("flash") else ""}">₹{r['price']:,.2f}</span>
+        <span class="{'mf-pos' if (mv is not None and not pd.isna(mv) and mv >= 0) else 'mf-neg'}">{r['price'] - r['plan_entry']:+,.2f} vs entry{mv_txt}</span></div>
+      <div class="mf-levels">
+        <div class="mf-lv sl"><div class="k">🛑 SL (exit)</div><div class="v">₹{r['plan_stop']:,.2f}</div></div>
+        <div class="mf-lv en"><div class="k">Entry</div><div class="v">₹{r['plan_entry']:,.2f}</div></div>
+        <div class="mf-lv t"><div class="k">🎯 T1</div><div class="v">₹{r['plan_t1']:,.2f}</div></div>
+        <div class="mf-lv t"><div class="k">🎯 T2</div><div class="v">₹{r['plan_t2']:,.2f}</div></div>
+      </div>
+      <div class="fl-meta">Risk {r['plan_risk']:.2f}% · exit at SL, at T2 or 15:20 · after T1 move SL to entry</div>"""
+                rows_html.append(f"""
+    <div class="fl-row{' fl-plan' if plan_html else ''}">
+      <div class="fl-top"><span class="fl-sym">{e(r['symbol'])}</span><span class="fl-sec">{e(r['sector'])}</span>
+        <span class="fl-val {'mf-pos' if buying else 'mf-neg'}">score {r['score']:+.0f}</span></div>
+      <div class="fl-track"><div class="fl-fill {'in' if buying else 'out'}" style="width:{w:.0f}%"></div></div>
+      <div class="fl-meta">₹{r['price']:,.2f} · <span class="{chg_cls}">{r['change_pct']:+.2f}%</span> ·
+        flow <span class="{flow_cls}">{fmt_cr(r['net_flow_cr'])}</span> · vol {r['rvol']:.1f}x ·
+        moves ~₹{r['day_rng']:,.1f}/day {sig_html}</div>{plan_html}
+    </div>""")
+            return "".join(rows_html)
 
-    def rank(part: pd.DataFrame, side: str) -> pd.DataFrame:
-        if part.empty:
-            return part
-        st_col = part["plan_state"] if "plan_state" in part else pd.Series("", index=part.index)
-        agree = part["signal_side"] == side
-        return part.assign(_r=(agree & (st_col == "ready")).astype(int), _a=agree.astype(int),
-                           _s=part["score"].abs()).sort_values(["_r", "_a", "_s"], ascending=False)
+        def rank(part: pd.DataFrame, side: str) -> pd.DataFrame:
+            if part.empty:
+                return part
+            st_col = part["plan_state"] if "plan_state" in part else pd.Series("", index=part.index)
+            agree = part["signal_side"] == side
+            return part.assign(_r=(agree & (st_col == "ready")).astype(int), _a=agree.astype(int),
+                               _s=part["score"].abs()).sort_values(["_r", "_a", "_s"], ascending=False)
 
-    able = tbl["symbol"].map(lambda s_: can_reach(inds[s_]))
-    tbl = tbl.assign(day_rng=tbl["symbol"].map(lambda s_: day_range(inds[s_])))
-    acc_all = tbl[tbl["bias"] == "Accumulation"]
-    dist_all = tbl[tbl["bias"] == "Distribution"]
-    acc_df = rank(acc_all[able.loc[acc_all.index]], "BUY")
-    dist_df = rank(dist_all[able.loc[dist_all.index]], "SELL")
-    small = len(acc_all) + len(dist_all) - len(acc_df) - len(dist_df)
-    hidden = len(tbl) - len(acc_all) - len(dist_all)
-    st.subheader("👀 Best 5 stocks worth watching")
-    st.caption(f"Only stocks with a clear money-flow score: above +30 = accumulation (big money buying), below −30 "
-               f"= distribution (big money selling). {hidden} neutral stock{'s' if hidden != 1 else ''} hidden"
-               + (f", and {small} that usually move less than ₹{2 * _tp.MIN_TARGET_RS:,.0f} a day (too small for "
-                  f"a ₹{_tp.MIN_TARGET_RS:,.0f} target)" if small and _tp.MIN_TARGET_RS > 0 else "") + ". "
-               "✅ = the latest BUY/SELL signal points the same way; those show the trade plan (entry, stop-loss, "
-               "targets, current price) and whether you can still enter. Ready-to-enter stocks are listed first.")
-    a, b = st.columns(2)
-    top_n = 5
-    with a:
-        st.markdown(f'<div class="fl-head in">🟢 Accumulation · best {min(top_n, len(acc_df))} of {len(acc_df)}</div>' +
-                    watch_list(acc_df.head(top_n), True), unsafe_allow_html=True)
-    with b:
-        st.markdown(f'<div class="fl-head out">🔴 Distribution · best {min(top_n, len(dist_df))} of {len(dist_df)}</div>' +
-                    watch_list(dist_df.head(top_n), False), unsafe_allow_html=True)
+        able = tbl_["symbol"].map(lambda s_: can_reach(inds[s_]))
+        tbl_ = tbl_.assign(day_rng=tbl_["symbol"].map(lambda s_: day_range(inds[s_])))
+        acc_all = tbl_[tbl_["bias"] == "Accumulation"]
+        dist_all = tbl_[tbl_["bias"] == "Distribution"]
+        acc_df = rank(acc_all[able.loc[acc_all.index]], "BUY")
+        dist_df = rank(dist_all[able.loc[dist_all.index]], "SELL")
+        small = len(acc_all) + len(dist_all) - len(acc_df) - len(dist_df)
+        hidden = len(tbl_) - len(acc_all) - len(dist_all)
+        st.subheader("👀 Best 5 stocks worth watching")
+        st.caption(f"Only stocks with a clear money-flow score: above +30 = accumulation (big money buying), below −30 "
+                   f"= distribution (big money selling). {hidden} neutral stock{'s' if hidden != 1 else ''} hidden"
+                   + (f", and {small} that usually move less than ₹{2 * _tp.MIN_TARGET_RS:,.0f} a day (too small for "
+                      f"a ₹{_tp.MIN_TARGET_RS:,.0f} target)" if small and _tp.MIN_TARGET_RS > 0 else "") + ". "
+                   "✅ = the latest BUY/SELL signal points the same way; those show the trade plan (entry, stop-loss, "
+                   "targets, current price) and whether you can still enter. Ready-to-enter stocks are listed first.")
+        a, b = st.columns(2)
+        top_n = 5
+        with a:
+            st.markdown(f'<div class="fl-head in">🟢 Accumulation · best {min(top_n, len(acc_df))} of {len(acc_df)}</div>' +
+                        watch_list(acc_df.head(top_n), True), unsafe_allow_html=True)
+        with b:
+            st.markdown(f'<div class="fl-head out">🔴 Distribution · best {min(top_n, len(dist_df))} of {len(dist_df)}</div>' +
+                        watch_list(dist_df.head(top_n), False), unsafe_allow_html=True)
+
+    st.fragment(run_every=LIVE_EVERY)(watch_section)()
 
     # ---- today's signals
     st.subheader(f"🔔 Signals today ({nb + ns})")
@@ -560,6 +614,26 @@ def live_page() -> None:
         )
 
 
+def apply_live(tbl: pd.DataFrame, prices: dict, now: pd.Timestamp) -> pd.DataFrame:
+    """Put live prices into the stock table and re-check each trade plan's entry status."""
+    t = tbl.copy()
+    flash = []
+    for i_, r_ in t.iterrows():
+        p_ = prices.get(r_["symbol"])
+        if not p_:
+            flash.append("")
+            continue
+        t.at[i_, "price"] = p_["ltp"]
+        if p_.get("chg_pct") is not None:
+            t.at[i_, "change_pct"] = p_["chg_pct"]
+        if pd.notna(r_.get("plan_entry")) and r_.get("plan_time") is not None and not pd.isna(r_.get("plan_time")):
+            st_, mv_ = entry_state(r_["plan_status"], r_["signal_side"], r_["plan_entry"], r_["plan_stop"],
+                                   p_["ltp"], r_["plan_time"], now)
+            t.at[i_, "plan_state"], t.at[i_, "plan_move"] = st_, mv_
+        flash.append(flash_of(r_["symbol"], prices))
+    return t.assign(flash=flash)
+
+
 def signal_banner(last: dict | None, now_idx: int | None = None) -> None:
     """Coloured box with the latest signal. If now_idx is given, say NOW when it fired on that bar."""
     if not last:
@@ -577,16 +651,20 @@ def signal_banner(last: dict | None, now_idx: int | None = None) -> None:
 
 
 @st.cache_data(ttl=24 * 3600, show_spinner=False)
-def all_nse_symbols() -> list[str]:
-    """Every NSE cash-market stock (from the Upstox instrument list); empty without an Upstox token."""
+def nse_key_map() -> dict[str, str]:
+    """{symbol: Upstox instrument key} for every NSE cash-market stock; empty without an Upstox token."""
     token = config.get("UPSTOX_ANALYTICS_TOKEN")
     if not token:
-        return []
+        return {}
     try:
         from mfs.providers.upstox import UpstoxProvider
-        return sorted(UpstoxProvider(token).symbol_map())
+        return dict(UpstoxProvider(token).symbol_map())
     except Exception:
-        return []
+        return {}
+
+
+def all_nse_symbols() -> list[str]:
+    return sorted(nse_key_map())
 
 
 def deep_dive_page() -> None:
@@ -605,86 +683,100 @@ def deep_dive_page() -> None:
         st.info("Type a stock symbol to begin.")
         return
     span = c2.radio("Show", ["Latest session", "All loaded history"], horizontal=True, key="dd_span")
-    data = load([sym], interval, period)
-    df = data.get(sym)
-    if df is None or df.empty:
-        st.warning(f"No data for {sym}.")
-        return
-    ind = add_indicators(df, spike_mult=spike)
-    blocks = obs_for(ind)
-    s = summarize(sym, ind, sector_of(sym))
-    data_caption(data)
+    if feed is not None and sym in nse_key_map():
+        feed.ensure({sym: nse_key_map()[sym]})          # stream this stock too, even outside the watchlist
 
-    m = st.columns(3) + st.columns(3)
-    m[0].metric("Price", f"₹{s['price']:,.2f}", f"{s['change_pct']:+.2f}%")
-    m[1].metric("Bias", s["bias"], f"score {s['score']:+.0f}")
-    m[2].metric("Net flow today", fmt_cr(s["net_flow_cr"]))
-    m[3].metric("vs VWAP", f"{s['vwap_pos_pct']:+.2f}%")
-    m[4].metric("Relative volume", f"{s['rvol']:.2f}x")
-    m[5].metric("Fresh order blocks", sum(b.status == "fresh" for b in blocks))
+    def _live_body() -> None:
+        """Price, chart and signals: redrawn every 2 seconds while live prices stream."""
+        data = load([sym], interval, period)
+        df = data.get(sym)
+        if df is not None and not df.empty and feed is not None and LIVE_EVERY:
+            df = live_bars(df, feed.tick_history(sym), {"1m": 1, "5m": 5, "15m": 15}.get(interval, 5),
+                           pd.Timestamp.now(tz=IST))
+            st.caption("🟢 **Live chart**: the last candle moves with every trade, and a new candle starts "
+                       "by itself each interval.")
+        if df is None or df.empty:
+            st.warning(f"No data for {sym}.")
+            return
+        ind = add_indicators(df, spike_mult=spike)
+        blocks = obs_for(ind)
+        s = summarize(sym, ind, sector_of(sym))
+        data_caption(data)
 
-    sigs = add_plans(ind, generate_signals(ind, blocks, sig_cfg), blocks)
-    signal_banner(latest_signal(sigs, session_date=ind.index[-1].date()))
+        m = st.columns(3) + st.columns(3)
+        m[0].metric("Price", f"₹{s['price']:,.2f}", f"{s['change_pct']:+.2f}%")
+        m[1].metric("Bias", s["bias"], f"score {s['score']:+.0f}")
+        m[2].metric("Net flow today", fmt_cr(s["net_flow_cr"]))
+        m[3].metric("vs VWAP", f"{s['vwap_pos_pct']:+.2f}%")
+        m[4].metric("Relative volume", f"{s['rvol']:.2f}x")
+        m[5].metric("Fresh order blocks", sum(b.status == "fresh" for b in blocks))
 
-    if span == "Latest session":
-        sess = last_session(ind)
-        visible, start = sess, sess.index[0]
-        shown = [b for b in blocks if b.invalidated_at is None or b.invalidated_at >= start]
-    else:
-        visible, start, shown = ind, None, blocks
-    show_fig(price_chart(visible, shown, f"{sym} · {interval} bars", clip_start=start,
-                         signals=sigs if show_signals else None), "dd_chart")
+        sigs = add_plans(ind, generate_signals(ind, blocks, sig_cfg), blocks)
+        signal_banner(latest_signal(sigs, session_date=ind.index[-1].date()))
 
-    st.subheader("BUY / SELL signals")
-    vis_sigs = sigs[sigs["time"].isin(visible.index)].iloc[::-1].copy() if not sigs.empty else sigs
-    if vis_sigs.empty:
-        st.caption("No signals in this range with the current settings.")
-    else:
-        vis_sigs["time"] = vis_sigs["time"].dt.strftime("%d %b %H:%M")
-        vis_sigs["side"] = vis_sigs["side"].map({"BUY": "🟢 BUY", "SELL": "🔴 SELL"})
-        vis_sigs["status"] = [f"{STATUS_ICON.get(x, '')} {x}" for x in vis_sigs["status"]]
-        vis_sigs["result_r"] = [None if pd.isna(r) else f"{r:+.1f}R" for r in vis_sigs["result_r"]]
-        cols = ["time", "side", "strength", "entry", "stop", "target1", "target2", "risk_pct", "status",
-                "result_r", "reasons"]
-        show_table(vis_sigs[cols], column_config={
-            "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
-            "stop": st.column_config.NumberColumn("Stop-loss", format="₹%.2f"),
-            "target1": st.column_config.NumberColumn("T1", format="₹%.2f"),
-            "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
-            "risk_pct": st.column_config.NumberColumn("Risk %", format="%.2f%%"),
-            "status": "Result", "result_r": "R",
-            "reasons": st.column_config.TextColumn("Why", width="large"),
-        })
-        done = sigs.dropna(subset=["result_r"])
-        if not done.empty:
-            wins = (done["result_r"] > 0).mean() * 100
-            st.caption(f"Signals with a finished result: {len(done)} · winners {wins:.0f}% · "
-                       f"average {done['result_r'].mean():+.2f}R · total {done['result_r'].sum():+.1f}R "
-                       "(1R = the amount risked). Simulation only.")
-
-    t1, t2 = st.columns(2)
-    with t1:
-        st.subheader("Order blocks")
-        obf = blocks_to_frame(blocks).iloc[::-1].head(25)
-        for col in ["start", "confirmed", "mitigated_at", "invalidated_at"]:
-            obf[col] = pd.to_datetime(obf[col]).dt.strftime("%d %b %H:%M")
-        show_table(obf, column_config={
-            "top": st.column_config.NumberColumn(format="%.2f"),
-            "bottom": st.column_config.NumberColumn(format="%.2f"),
-            "strength": st.column_config.NumberColumn("Strength (ATR)", format="%.1f"),
-            "vol_ratio": st.column_config.NumberColumn("Volume x", format="%.1f"),
-        })
-    with t2:
-        st.subheader("Big prints")
-        feed = big_prints_feed({sym: ind}, limit=25)
-        if feed.empty:
-            st.caption("None in the latest session.")
+        if span == "Latest session":
+            sess = last_session(ind)
+            visible, start = sess, sess.index[0]
+            shown = [b for b in blocks if b.invalidated_at is None or b.invalidated_at >= start]
         else:
-            feed["time"] = feed["time"].dt.strftime("%H:%M")
-            show_table(feed.drop(columns=["symbol"]))
+            visible, start, shown = ind, None, blocks
+        show_fig(price_chart(visible, shown, f"{sym} · {interval} bars", clip_start=start,
+                             signals=sigs if show_signals else None), "dd_chart")
+
+        st.subheader("BUY / SELL signals")
+        vis_sigs = sigs[sigs["time"].isin(visible.index)].iloc[::-1].copy() if not sigs.empty else sigs
+        if vis_sigs.empty:
+            st.caption("No signals in this range with the current settings.")
+        else:
+            vis_sigs["time"] = vis_sigs["time"].dt.strftime("%d %b %H:%M")
+            vis_sigs["side"] = vis_sigs["side"].map({"BUY": "🟢 BUY", "SELL": "🔴 SELL"})
+            vis_sigs["status"] = [f"{STATUS_ICON.get(x, '')} {x}" for x in vis_sigs["status"]]
+            vis_sigs["result_r"] = [None if pd.isna(r) else f"{r:+.1f}R" for r in vis_sigs["result_r"]]
+            cols = ["time", "side", "strength", "entry", "stop", "target1", "target2", "risk_pct", "status",
+                    "result_r", "reasons"]
+            show_table(vis_sigs[cols], column_config={
+                "entry": st.column_config.NumberColumn("Entry", format="₹%.2f"),
+                "stop": st.column_config.NumberColumn("Stop-loss", format="₹%.2f"),
+                "target1": st.column_config.NumberColumn("T1", format="₹%.2f"),
+                "target2": st.column_config.NumberColumn("T2", format="₹%.2f"),
+                "risk_pct": st.column_config.NumberColumn("Risk %", format="%.2f%%"),
+                "status": "Result", "result_r": "R",
+                "reasons": st.column_config.TextColumn("Why", width="large"),
+            })
+            done = sigs.dropna(subset=["result_r"])
+            if not done.empty:
+                wins = (done["result_r"] > 0).mean() * 100
+                st.caption(f"Signals with a finished result: {len(done)} · winners {wins:.0f}% · "
+                           f"average {done['result_r'].mean():+.2f}R · total {done['result_r'].sum():+.1f}R "
+                           "(1R = the amount risked). Simulation only.")
+
+        t1, t2 = st.columns(2)
+        with t1:
+            st.subheader("Order blocks")
+            obf = blocks_to_frame(blocks).iloc[::-1].head(25)
+            for col in ["start", "confirmed", "mitigated_at", "invalidated_at"]:
+                obf[col] = pd.to_datetime(obf[col]).dt.strftime("%d %b %H:%M")
+            show_table(obf, column_config={
+                "top": st.column_config.NumberColumn(format="%.2f"),
+                "bottom": st.column_config.NumberColumn(format="%.2f"),
+                "strength": st.column_config.NumberColumn("Strength (ATR)", format="%.1f"),
+                "vol_ratio": st.column_config.NumberColumn("Volume x", format="%.1f"),
+            })
+        with t2:
+            st.subheader("Big prints")
+            feed = big_prints_feed({sym: ind}, limit=25)
+            if feed.empty:
+                st.caption("None in the latest session.")
+            else:
+                feed["time"] = feed["time"].dt.strftime("%H:%M")
+                show_table(feed.drop(columns=["symbol"]))
 
 
-# --- replay controls (callbacks run before the rerun)
+    # --- replay controls (callbacks run before the rerun)
+
+    st.fragment(run_every=LIVE_EVERY)(_live_body)()
+
+
 def _set_idx(i: int) -> None:
     st.session_state.rp_idx = i
     st.session_state.playing = False
@@ -867,16 +959,29 @@ def calls_page() -> None:
         with_sigs = tuple(sorted(s_ for s_, d_ in analysed.items() if not d_["signals"].empty))
         if with_sigs:
             news, news_err = fetch_news(with_sigs, "upstox" if config.get("UPSTOX_ANALYTICS_TOKEN") else "yahoo")
-    now = pd.Timestamp.now(tz=IST)
-    calls = build_calls(analysed, max_price=max_px, strong_only=strong_only, news=news, now=now)
-    if side != "All":
-        calls = calls[calls["side"] == side]
+    def current_calls():
+        """Calls priced with the live feed when it is streaming (cheap: no data is fetched)."""
+        now_ = pd.Timestamp.now(tz=IST)
+        c_ = build_calls(analysed, max_price=max_px, strong_only=strong_only, news=news, now=now_,
+                         live_prices=feed.ltp() if feed is not None else None)
+        return (c_ if side == "All" else c_[c_["side"] == side]), now_
+
+    calls, now = current_calls()
     n_ready = int((calls["entry_state"] == "ready").sum()) if not calls.empty else 0
     tab_ready, tab_today, tab_bt = st.tabs([f"🟢 Ready to enter ({n_ready})", "📋 Today's calls", "📊 Backtest"])
+    def _ready_live() -> None:
+        c_, now_ = current_calls()
+        ready_tab(analysed, data, c_, news, now_)
+
+    def _today_live() -> None:
+        c_, now_ = current_calls()
+        calls_today(analysed, data, c_, news, news_err, show_news, now_)
+
+    # these two parts redraw every 2 seconds while live prices stream; the rest of the page stays put
     with tab_ready:
-        ready_tab(analysed, data, calls, news, now)
+        st.fragment(run_every=LIVE_EVERY)(_ready_live)()
     with tab_today:
-        calls_today(analysed, data, calls, news, news_err, show_news, now)
+        st.fragment(run_every=LIVE_EVERY)(_today_live)()
     with tab_bt:
         backtest_tab(analysed, data, max_px, strong_only, side)
 
@@ -915,7 +1020,13 @@ CARD_CSS = """
 .mf-news a{text-decoration:none}
 .mf-price{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-top:10px}
 .mf-price .lbl{font-size:.75rem;opacity:.65;text-transform:uppercase;letter-spacing:.6px}
-.mf-price .ltp{font-size:1.35rem;font-weight:800}
+.mf-price .ltp{font-size:1.35rem;font-weight:800;border-radius:6px;padding:0 4px;margin-left:-4px}
+.tick-up{animation:tkUp 1.6s ease-out}.tick-down{animation:tkDn 1.6s ease-out}
+@keyframes tkUp{0%{background:rgba(38,166,154,.6);color:#fff}100%{background:transparent}}
+@keyframes tkDn{0%{background:rgba(239,83,80,.6);color:#fff}100%{background:transparent}}
+.live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#2bd67b;margin-right:5px;
+  vertical-align:middle;box-shadow:0 0 0 0 rgba(43,214,123,.7);animation:lvPulse 1.6s infinite}
+@keyframes lvPulse{0%{box-shadow:0 0 0 0 rgba(43,214,123,.6)}70%{box-shadow:0 0 0 7px rgba(43,214,123,0)}100%{box-shadow:0 0 0 0 rgba(43,214,123,0)}}
 .mf-price span:last-child{font-size:.85rem;font-weight:600}
 .mf-ready{margin-top:10px;padding:8px 12px;border-radius:10px;font-weight:800;font-size:.9rem;
   background:rgba(38,166,154,.22);border:1px solid rgba(38,166,154,.7);color:#7fe3d8;
@@ -931,7 +1042,7 @@ def _stat(k, v, cls=""):
     return f'<div class="mf-stat"><div class="k">{k}</div><div class="v {cls}">{v}</div></div>'
 
 
-def call_card_html(c, last_price, now) -> str:
+def call_card_html(c, last_price, now, flash: str = "") -> str:
     """HTML for one call: side, stock, result badge, stop-loss→target bar, levels, news."""
     e = htmllib.escape
     buy = c["side"] == "BUY"
@@ -964,7 +1075,8 @@ def call_card_html(c, last_price, now) -> str:
     mv = c.get("move_r")
     mv_txt = "" if mv is None or pd.isna(mv) else f" · {mv:+.1f}R {'in favour' if mv >= 0 else 'against'}"
     good = (mv is not None and not pd.isna(mv) and mv >= 0)
-    price_row = (f'<div class="mf-price"><span class="lbl">Now</span><span class="ltp">₹{ltp:,.2f}</span>'
+    live_lbl = '<span class="live-dot"></span>LIVE' if LIVE_EVERY else "Now"
+    price_row = (f'<div class="mf-price"><span class="lbl">{live_lbl}</span><span class="ltp{" tick-" + flash if flash else ""}">₹{ltp:,.2f}</span>'
                  f'<span class="{"mf-pos" if good else "mf-neg"}">{diff:+,.2f} vs entry{mv_txt}</span></div>')
     state = c.get("entry_state") or ""
     banner = ""
@@ -999,11 +1111,13 @@ def call_card_html(c, last_price, now) -> str:
 
 def card_grid(calls, analysed, news, now, key: str) -> None:
     """Calls as cards, two per row, each with news and chart buttons."""
+    prices_ = live_prices()
     cols = st.columns(2)
     for n, (i, c_) in enumerate(calls.iterrows()):
         d_ = analysed[c_["symbol"]]
         with cols[n % 2].container(border=True):
-            st.markdown(call_card_html(c_, d_["ind"]["close"].iloc[-1], now), unsafe_allow_html=True)
+            lp_ = c_["last_price"] if pd.notna(c_.get("last_price")) else d_["ind"]["close"].iloc[-1]
+            st.markdown(call_card_html(c_, lp_, now, flash_of(c_["symbol"], prices_)), unsafe_allow_html=True)
             b1, b2 = st.columns(2)
             items = news.get(c_["symbol"], [])[:5]
             with b1.popover(f"📰 News ({len(items)})"):

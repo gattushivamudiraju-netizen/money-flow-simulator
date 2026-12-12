@@ -121,3 +121,11 @@ def test_rupees_per_share_and_compare_targets():
     assert list(cmp_["target"]) == [0.0, 5.0, 50.0]
     assert list(cmp_["calls"]) == [1, 1, 0]                 # a ₹50 target is too big for a ₹20-a-day stock
     assert cmp_.loc[1, "rupees"] == 10.0                    # ₹5 min -> T2 at +₹10, hit
+
+
+def test_live_price_replaces_candle_close():
+    data = {"A": analysed(100.1, [sig("2026-12-11 15:00")])}
+    now = pd.Timestamp("2026-12-11 15:10", tz=IST)
+    assert build_calls(data, now=now)["entry_state"].iloc[0] == "ready"
+    moved = build_calls(data, now=now, live_prices={"A": 100.9})                # ran 0.9R past the entry
+    assert moved["last_price"].iloc[0] == 100.9 and moved["entry_state"].iloc[0] == "moved"
