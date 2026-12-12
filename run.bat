@@ -12,5 +12,6 @@ if not exist "%USERPROFILE%\.streamlit\credentials.toml" (
   >> "%USERPROFILE%\.streamlit\credentials.toml" echo email = ""
 )
 call .venv\Scripts\activate.bat
-streamlit run app.py
+rem headless=false here so your browser opens; the online copy stays headless
+streamlit run app.py --server.headless false
 pause
