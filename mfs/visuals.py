@@ -148,6 +148,18 @@ const D = __DATA__, m = document.getElementById("m");
 const make = () => D.map(x => { const s = document.createElement("span"); s.className = "it " + x.k; s.textContent = x.t; return s; });
 if (!D.length) { const s = document.createElement("span"); s.className = "it n"; s.textContent = "Waiting for signals and big orders…"; m.appendChild(s); }
 make().forEach(s => m.appendChild(s));
+let next = null;                                   // new items wait for the tape to finish its lap: no jump
+window.addEventListener("message", ev => {
+  const u = ev.data && ev.data.mfs;
+  if (u && Array.isArray(u.items)) next = u;
+});
+m.addEventListener("animationiteration", () => {
+  if (!next) return;
+  D.length = 0; next.items.forEach(x => D.push(x));
+  m.replaceChildren(...make());
+  if (!D.length) { const s = document.createElement("span"); s.className = "it n"; s.textContent = "Waiting for signals and big orders…"; m.appendChild(s); }
+  m.style.animationDuration = next.sec + "s"; next = null;
+});
 </script></body></html>"""
 
 
@@ -170,7 +182,16 @@ def ticker_items(signals: pd.DataFrame, feed: pd.DataFrame, limit: int = 30) -> 
     return [x[1] for x in items[:limit]]
 
 
+def ticker_seconds(items: list[dict]) -> int:
+    return max(25, min(160, 5 * len(items)))          # roughly constant reading speed
+
+
+def ticker_payload(items: list[dict]) -> dict:
+    """What an open ticker swaps in at the end of its current lap."""
+    return {"items": items, "sec": ticker_seconds(items)}
+
+
 def ticker_html(items: list[dict]) -> str:
-    seconds = max(25, min(160, 5 * len(items)))       # roughly constant reading speed
+    seconds = ticker_seconds(items)
     return (_TICKER.replace("__CSS__", _BASE_CSS).replace("__SEC__", str(seconds))
             .replace("__DATA__", _payload(items)))

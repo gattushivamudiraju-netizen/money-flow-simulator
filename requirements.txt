@@ -1,7 +1,9 @@
-streamlit>=1.40
-yfinance>=0.2.50
-pandas>=2.0
-numpy>=1.26
-plotly>=5.20
+# Exact versions tested together (Dec 2026). Pinned so the online app can't break when a new
+# release comes out. To upgrade later: change a number, run setup.bat and the tests, then publish.
+streamlit==1.68.0
+yfinance==1.8.0
+pandas==3.1.2
+numpy==2.4.6
+plotly==7.2.0
+websockets==17.4
 pytest>=8.0
-websockets>=12

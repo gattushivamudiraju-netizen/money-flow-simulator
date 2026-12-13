@@ -242,12 +242,23 @@ slider.oninput = () => {
 
 draw({outs: D.outs, ins: D.ins, net: D.net}, "");
 if (D.live) startMoving();
+window.addEventListener("message", ev => {        // new numbers from the dashboard: redraw in place
+  const u = ev.data && ev.data.mfs;
+  if (!u || !Array.isArray(u.outs) || !Array.isArray(u.ins)) return;
+  D.outs = u.outs; D.ins = u.ins; D.net = u.net;
+  if (mode !== "replay") draw({outs: D.outs, ins: D.ins, net: D.net}, "");
+});
 let rz = null;                                     // resize: redraw in place, never reload the page
 window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => {
   const w = Math.max(320, Math.round(document.body.clientWidth || 1000));
   if (Math.abs(w - W) > 40 && curF) { geom(); draw(curF, curLabel); }
 }, 200); });
 </script></body></html>"""
+
+
+def river_payload(outs: list, ins: list, net_cr: float) -> dict:
+    """The numbers the live river redraws from (sent to an already open river without reloading it)."""
+    return {"outs": outs, "ins": ins, "net": round(float(net_cr), 2)}
 
 
 def money_river_html(outs: list, ins: list, net_cr: float, height: int = 460, live: bool = True,

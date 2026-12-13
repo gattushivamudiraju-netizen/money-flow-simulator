@@ -172,3 +172,13 @@ def test_feed_records_ticks_and_adds_stocks():
         == ["NSE_EQ|S", "NSE_EQ|Z"]
     feed.handle(response(1, {"NSE_EQ|Z": ltpc(55.2, 3, 1, 54.0)}))
     assert feed.ltp()["SUZLON"] == 55.2
+
+
+def test_fetch_bucket_changes_once_per_candle():
+    from mfs.livefeed import fetch_bucket
+    t = lambda hms: pd.Timestamp(f"2026-12-14 {hms}", tz=IST)  # noqa: E731  (a Monday)
+    assert fetch_bucket(5, t("10:05:10")) == fetch_bucket(5, t("10:04:00"))        # 10:05 candle not published yet
+    assert fetch_bucket(5, t("10:05:25")) != fetch_bucket(5, t("10:05:10"))        # fetched again just after close
+    assert fetch_bucket(5, t("10:09:59")) == fetch_bucket(5, t("10:05:25"))
+    assert fetch_bucket(1, t("10:01:30")) == fetch_bucket(1, t("10:02:10"))        # 1m bars: at most every 3 min
+    assert fetch_bucket(5, pd.Timestamp("2026-12-13 10:05", tz=IST)).startswith("closed-")   # Sunday

@@ -343,3 +343,18 @@ def live_bars(df: pd.DataFrame, ticks: list[tuple[int, float, int]], minutes: in
             out = pd.concat([out, new[out.columns.intersection(new.columns)]])
             last = bar
     return out
+
+
+def fetch_bucket(minutes: int, now: pd.Timestamp | None = None, settle_s: int = 20, min_every: int = 3) -> str:
+    """Label that changes once per candle, used to decide when to fetch candles again.
+
+    During market hours candles are fetched again only after each candle closes (plus a few seconds for the
+    API to publish it), and at most every `min_every` minutes. In between, the live price stream keeps the
+    newest candle up to date, so data stays fresh without using up the Upstox request limit.
+    Outside market hours the label changes every 10 minutes.
+    """
+    now = (now or pd.Timestamp.now(tz=IST)).tz_convert(IST)
+    if not market_window(now):
+        return "closed-" + now.floor("10min").isoformat()
+    every = max(int(minutes), int(min_every))
+    return (now - pd.Timedelta(seconds=settle_s)).floor(f"{every}min").isoformat()

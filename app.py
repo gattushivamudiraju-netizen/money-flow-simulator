@@ -24,15 +24,22 @@ from mfs.simulation import BacktestConfig, backtest_order_blocks, equity_curve, 
 from mfs.trade_plan import STATUS_ICON, add_plans
 from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
 from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
-from mfs.livefeed import LiveFeed, live_bars
-from mfs.river import money_river_html, river_frames, river_items
-from mfs.visuals import sector_race_frames, sector_race_html, ticker_html, ticker_items
+from mfs.livefeed import LiveFeed, fetch_bucket, live_bars
+from mfs.safety import ERRORS as SAFETY_ERRORS, guard
+from mfs.river import money_river_html, river_frames, river_items, river_payload
+from mfs.steady import CandleStore, signature, steady_page
+from mfs.visuals import sector_race_frames, sector_race_html, ticker_html, ticker_items, ticker_payload
 from mfs.calls import (ENTRY_STATES, can_reach, compare_targets, day_range, entry_state, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
                        backtest_calls, backtest_stats, build_calls, scorecard)
 from mfs.news import NewsFeed, age_text
 
 config.load_env()
 st.set_page_config(page_title="Money Flow Simulator", page_icon="📈", layout="wide")
+# Keep the screen still while it refreshes: no dimming of the old content, no "running" badge in the corner.
+st.markdown("""<style>
+[data-stale="true"], [data-stale="true"] * {opacity: 1 !important; transition: none !important;}
+[data-testid="stStatusWidget"] {visibility: hidden !important;}
+</style>""", unsafe_allow_html=True)
 
 # On Streamlit Community Cloud the token lives in the app's Secrets, not in .env.
 try:
@@ -86,17 +93,37 @@ provider_name = config.get("DATA_PROVIDER", "auto")
 provider = get_provider(provider_name)
 
 
-@st.cache_data(ttl=55, show_spinner="Fetching market data…")
-def fetch(symbols: tuple[str, ...], interval: str, period: str, provider_key: str) -> dict[str, pd.DataFrame]:
-    return provider.get_bars(list(symbols), interval, period)
+INTERVAL_MIN = {"1m": 1, "5m": 5, "15m": 15}
+
+
+@st.cache_resource(show_spinner=False)
+def candle_store() -> CandleStore:
+    return CandleStore(max_keys=40)
+
+
+def _first_load(loader):
+    with st.spinner("Fetching market data…"):
+        return loader()
 
 
 def load(symbols, interval, period) -> dict[str, pd.DataFrame]:
+    """Candles for the symbols. Only the very first load waits (with a spinner); after that a new candle is
+    fetched in the background and the page keeps showing the last data meanwhile, so it never blinks."""
     try:
-        data = fetch(tuple(symbols), interval, period, provider_name)
+        mins = INTERVAL_MIN.get(interval, 5)
+        syms = tuple(symbols)
+        data = candle_store().get((syms, interval, period, provider_name), fetch_bucket(mins),
+                                  lambda: provider.get_bars(list(syms), interval, period), first_load=_first_load)
+        data = {s_: df_.copy() for s_, df_ in (data or {}).items()}   # each page gets its own copy
+        lf = globals().get("live_feed")
+        if lf is not None and globals().get("LIVE_EVERY"):
+            now_ = pd.Timestamp.now(tz=IST)            # newest candle of every stock kept up to date by live ticks
+            data = {s_: live_bars(df_, lf.tick_history(s_), mins, now_) for s_, df_ in data.items()}
         note = getattr(provider, "last_note", "")
         if note:
-            st.warning(note)
+            hint = (" **Your Upstox token may have expired:** make a new Analytics Token on Upstox and put it "
+                    "in `.env` (PC) and in the online app's secrets." if "token" in note.lower() else "")
+            st.warning(f"{note}.{hint}")
         return data
     except Exception as exc:  # network down, bad key, etc.
         st.error(f"Could not load data from {provider.name}: {exc}")
@@ -209,6 +236,8 @@ mode = st.sidebar.radio("Mode", ["Live money flow", "📋 Trade calls", "Stock d
 interval = st.sidebar.selectbox("Bar interval", ["1m", "5m", "15m"], index=1)
 period_raw = st.sidebar.selectbox("History to load", ["1d", "5d", "1mo"], index=1)
 period = clamp_period(interval, period_raw)
+if period_raw == "1mo":
+    st.sidebar.caption("⏳ A month of history takes 1–2 minutes to load the first time.")
 if period != period_raw:
     st.sidebar.caption(f"Yahoo allows {period} of {interval} bars, so history is limited to that.")
 
@@ -236,7 +265,7 @@ with st.sidebar.expander("Buy / sell signal settings", expanded=False):
 sig_cfg = SignalConfig(min_rvol=sig_rvol, cooldown=sig_cool, use_order_blocks=sig_ob,
                        use_vwap=sig_vwap, use_big_prints=sig_big)
 
-refresh = st.sidebar.selectbox("Auto refresh (live pages)", [0, 60, 120, 300], index=2,
+refresh = st.sidebar.selectbox("Auto refresh (live pages)", [0, 30, 60, 120, 300], index=2,
                                format_func=lambda s: "Off" if s == 0 else f"Every {s}s")
 _now = pd.Timestamp.now(tz=IST)
 _market_hours = _now.weekday() < 5 and dtime(9, 10) <= _now.time() <= dtime(15, 35)
@@ -260,12 +289,12 @@ def get_feed() -> LiveFeed | None:
     return LiveFeed(token, {s_: smap[s_] for s_ in universe if s_ in smap}).start()
 
 
-feed = get_feed()
-LIVE_EVERY = 2 if (feed is not None and feed.is_live) else None      # seconds between live price updates
+live_feed = get_feed()
+LIVE_EVERY = 2 if (live_feed is not None and live_feed.is_live) else None      # seconds between live price updates
 
 
 def live_prices() -> dict[str, dict]:
-    return feed.prices() if feed is not None else {}
+    return live_feed.prices() if live_feed is not None else {}
 
 
 def flash_of(sym: str, prices: dict | None = None) -> str:
@@ -313,10 +342,10 @@ if bot_status is not None:
     else:
         st.sidebar.caption("🤖 Telegram bot starting…" + (f" ({bot_status['error']})" if bot_status.get("error") else ""))
 
-if feed is None:
+if live_feed is None:
     st.sidebar.caption("⚪ Live prices off (needs the Upstox token).")
 else:
-    fs_ = feed.status()
+    fs_ = live_feed.status()
     if fs_["state"] == "connected" and LIVE_EVERY:
         age_ = fs_["last_tick_age"]
         st.sidebar.caption(f"🟢 **Live prices** · {fs_['stocks']} stocks streaming"
@@ -325,8 +354,13 @@ else:
         st.sidebar.caption(f"🌙 Live prices start at 9:15 · showing last traded prices ({fs_['stocks']} stocks).")
     else:
         st.sidebar.caption("🟡 Connecting to live prices…" + (f" ({fs_['error']})" if fs_["error"] else ""))
-st.sidebar.caption(f"Data: {provider.name}. Candles refresh every couple of minutes; live prices stream from "
-                   "Upstox. For learning and research only, not investment advice.")
+if SAFETY_ERRORS:
+    with st.sidebar.expander(f"⚠️ {len(SAFETY_ERRORS)} recent problem(s), handled"):
+        for e_ in SAFETY_ERRORS[-5:][::-1]:
+            st.caption(f"{datetime.fromtimestamp(e_['at']):%d %b %H:%M} · {e_['where']}: {e_['error']}")
+st.sidebar.caption(f"Data: {provider.name}. Candles are fetched after each candle closes; in between, the live "
+                   "price stream keeps every stock's newest candle up to date. For learning and research only, "
+                   "not investment advice.")
 
 if not symbols:
     st.info("Pick at least one sector in the sidebar.")
@@ -464,7 +498,9 @@ def live_page() -> None:
     data_caption(data)
     st.markdown(CARD_CSS + FLOW_CSS, unsafe_allow_html=True)
     all_prints = big_prints_feed(inds, limit=60)
-    show_html(ticker_html(ticker_items(sig_feed, all_prints, limit=30)), height=44)
+    t_items = ticker_items(sig_feed, all_prints, limit=30)
+    steady_page(ticker_html(t_items), ticker_payload(t_items), height=44, ver="ticker", key="ticker_tape",
+                fallback=show_html)
     e = htmllib.escape
 
     # ---- market mood banner
@@ -514,8 +550,12 @@ def live_page() -> None:
     note = f"⏸ Market closed · showing {last_ts:%a %d %b} · press ▶ Replay the day above"
     frames = [] if live else river_frames(inds, sector_of if river_of == "Sectors" else None,
                                           top=10 if river_of == "Sectors" else 8)
-    show_html(money_river_html(outs, ins, net, height=440, live=live, paused_note=note, frames=frames),
-              height=450 if live or len(frames) < 2 else 495)
+    r_payload = river_payload(outs, ins, net)
+    # live: the open river gets new numbers and redraws in place; closed: rebuilt only if the picture changed
+    r_ver = f"river-{river_of}-" + ("live" if live else signature([r_payload, note, frames]))
+    steady_page(money_river_html(outs, ins, net, height=440, live=live, paused_note=note, frames=frames),
+                r_payload, height=450 if live or len(frames) < 2 else 495, ver=r_ver, key="money_river",
+                fallback=show_html)
     st.caption("Stream width = money moved today. " +
                ("Drop speed = how fast money moved in the last 30 minutes: fast drops mean the flow is still "
                 "going, a trickle means it has stopped. Hover a stream for details." if live else
@@ -614,7 +654,7 @@ def live_page() -> None:
             st.markdown(f'<div class="fl-head out">🔴 Distribution · best {min(top_n, len(dist_df))} of {len(dist_df)}</div>' +
                         watch_list(dist_df.head(top_n), False), unsafe_allow_html=True)
 
-    st.fragment(run_every=LIVE_EVERY)(watch_section)()
+    st.fragment(run_every=LIVE_EVERY)(guard("Stocks worth watching")(watch_section))()
 
     # ---- today's signals
     st.subheader(f"🔔 Signals today ({nb + ns})")
@@ -720,16 +760,14 @@ def deep_dive_page() -> None:
         st.info("Type a stock symbol to begin.")
         return
     span = c2.radio("Show", ["Latest session", "All loaded history"], horizontal=True, key="dd_span")
-    if feed is not None and sym in nse_key_map():
-        feed.ensure({sym: nse_key_map()[sym]})          # stream this stock too, even outside the watchlist
+    if live_feed is not None and sym in nse_key_map():
+        live_feed.ensure({sym: nse_key_map()[sym]})          # stream this stock too, even outside the watchlist
 
     def _live_body() -> None:
         """Price, chart and signals: redrawn every 2 seconds while live prices stream."""
         data = load([sym], interval, period)
         df = data.get(sym)
-        if df is not None and not df.empty and feed is not None and LIVE_EVERY:
-            df = live_bars(df, feed.tick_history(sym), {"1m": 1, "5m": 5, "15m": 15}.get(interval, 5),
-                           pd.Timestamp.now(tz=IST))
+        if df is not None and not df.empty and live_feed is not None and LIVE_EVERY:
             st.caption("🟢 **Live chart**: the last candle moves with every trade, and a new candle starts "
                        "by itself each interval.")
         if df is None or df.empty:
@@ -811,7 +849,7 @@ def deep_dive_page() -> None:
 
     # --- replay controls (callbacks run before the rerun)
 
-    st.fragment(run_every=LIVE_EVERY)(_live_body)()
+    st.fragment(run_every=LIVE_EVERY)(guard("Stock deep dive")(_live_body))()
 
 
 def _set_idx(i: int) -> None:
@@ -837,6 +875,7 @@ def replay_page() -> None:
         stock_replay()
 
 
+@guard("Sector race")
 def sector_race_tab() -> None:
     data = load(symbols, interval, period)
     if not data:
@@ -851,6 +890,7 @@ def sector_race_tab() -> None:
                "the money came in or went out. Drag the slider to jump to any time.")
 
 
+@guard("Stock replay")
 def stock_replay() -> None:
     st.caption("Step through a past session bar by bar. Order blocks are detected only from bars seen so far, "
                "so there is no look-ahead.")
@@ -887,6 +927,7 @@ def stock_replay() -> None:
     speed = b[5].select_slider("Speed (seconds per bar)", [2.0, 1.0, 0.5, 0.3], value=1.0, key="rp_speed")
 
     @st.fragment(run_every=speed if ss.playing else None)
+    @guard("Replay")
     def viewer() -> None:
         if ss.playing:
             if ss.rp_idx >= n - 1:
@@ -960,7 +1001,7 @@ def stock_replay() -> None:
                                           for c in ["entry", "stop", "target", "exit", "r"]})
 
 
-@st.cache_data(ttl=600, show_spinner="Fetching news…")
+@st.cache_data(ttl=600, show_spinner=False)
 def fetch_news(symbols: tuple[str, ...], source_key: str) -> tuple[dict, str]:
     feed = NewsFeed()
     try:
@@ -1000,7 +1041,7 @@ def calls_page() -> None:
         """Calls priced with the live feed when it is streaming (cheap: no data is fetched)."""
         now_ = pd.Timestamp.now(tz=IST)
         c_ = build_calls(analysed, max_price=max_px, strong_only=strong_only, news=news, now=now_,
-                         live_prices=feed.ltp() if feed is not None else None)
+                         live_prices=live_feed.ltp() if live_feed is not None else None)
         return (c_ if side == "All" else c_[c_["side"] == side]), now_
 
     calls, now = current_calls()
@@ -1016,9 +1057,9 @@ def calls_page() -> None:
 
     # these two parts redraw every 2 seconds while live prices stream; the rest of the page stays put
     with tab_ready:
-        st.fragment(run_every=LIVE_EVERY)(_ready_live)()
+        st.fragment(run_every=LIVE_EVERY)(guard("Ready to enter")(_ready_live))()
     with tab_today:
-        st.fragment(run_every=LIVE_EVERY)(_today_live)()
+        st.fragment(run_every=LIVE_EVERY)(guard("Today's calls")(_today_live))()
     with tab_bt:
         backtest_tab(analysed, data, max_px, strong_only, side)
 
@@ -1277,13 +1318,23 @@ def calls_today(analysed, data, calls, news, news_err, show_news, now) -> None:
                "1R = the amount risked. Personal simulation only, not investment advice.")
 
 
+@guard("Target comparison")
 def target_comparison(analysed, max_px, strong_only, side) -> None:
     """Same signals, different minimum targets: which one worked best?"""
     cur = float(_tp.MIN_TARGET_RS)
     targets = sorted({0.0, 3.0, 5.0, 10.0, cur})
-    with st.spinner("Comparing targets…"):
-        cmp_ = compare_targets(analysed, targets, max_price=max_px, strong_only=strong_only,
-                               side=None if side == "All" else side)
+    # 4 extra backtests: reuse the last result until a new candle arrives or a setting changes
+    newest = max((d["ind"].index[-1] for d in analysed.values() if len(d["ind"])), default=None)
+    ck = (tuple(targets), max_px, strong_only, side, interval, period, spike, len(analysed), str(newest),
+          tuple(sorted(vars(sig_cfg).items())) if hasattr(sig_cfg, "__dict__") else str(sig_cfg))
+    hit = st.session_state.get("_cmp_cache")
+    if hit and hit[0] == ck:
+        cmp_ = hit[1]
+    else:
+        with st.spinner("Comparing targets…"):
+            cmp_ = compare_targets(analysed, targets, max_price=max_px, strong_only=strong_only,
+                                   side=None if side == "All" else side)
+        st.session_state["_cmp_cache"] = (ck, cmp_)
     if cmp_.empty:
         return
     e = htmllib.escape
@@ -1336,6 +1387,7 @@ def target_comparison(analysed, max_px, strong_only, side) -> None:
                    "small test: check with **1mo** history before trusting a setting.")
 
 
+@guard("Backtest")
 def backtest_tab(analysed, data, max_px, strong_only, side) -> None:
     sessions = len({t.date() for d in analysed.values() for t in d["ind"].index})
     st.markdown(f"#### How these calls did over the last **{sessions} sessions**")
@@ -1411,6 +1463,11 @@ def backtest_tab(analysed, data, max_px, strong_only, side) -> None:
 
 
 # ---------------------------------------------------------------- router
+live_page = guard("Live money flow")(live_page)
+calls_page = guard("Trade calls")(calls_page)
+deep_dive_page = guard("Stock deep dive")(deep_dive_page)
+replay_page = guard("Replay & backtest")(replay_page)
+
 if mode == "Live money flow":
     if refresh:
         st.fragment(run_every=refresh)(live_page)()
