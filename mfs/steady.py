@@ -89,7 +89,9 @@ export default function (component) {
     f.dataset.ver = data.ver;
     f.dataset.sig = data.sig;
     f.setAttribute("title", data.ver);
-    f.style.cssText = "width:100%;border:0;display:block;background:transparent;height:" + data.height + "px";
+    // color-scheme must match the page inside (light/normal), otherwise Chrome paints the frame white
+    f.style.cssText = "width:100%;border:0;display:block;background:transparent;color-scheme:light;height:" +
+      data.height + "px";
     f.srcdoc = data.html;
     parentElement.appendChild(f);
     return;
