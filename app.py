@@ -323,7 +323,8 @@ def start_dashboard_bot() -> dict | None:
     from mfs.alerting import TelegramBot
     from mfs.telegram_bot import Scanner, poll_forever
     bot = TelegramBot(token, owner)
-    scanner = Scanner(max_price=float(config.get("ALERT_MAX_PRICE") or 1000))
+    scanner = Scanner(max_price=float(config.get("ALERT_MAX_PRICE") or 1000),
+                      live=globals().get("live_feed"))          # same live prices as the dashboard
     threading.Thread(target=poll_forever, args=(bot, scanner, owner), kwargs={"status": status, "log": lambda m: None},
                      daemon=True, name="telegram-bot").start()
     return status

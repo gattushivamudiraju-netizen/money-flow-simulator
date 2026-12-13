@@ -337,3 +337,39 @@ def test_poll_forever_answers_and_waits_on_conflict():
     poll_forever(bot, scanner(), "555", stop=stop, status=status, log=lambda m: None)
     assert "/scan" in bot.sent[-1][1] and status["answered"] == 1
     assert waits == [60] and status["state"] == "running"
+
+
+class FakeLive:
+    def __init__(self, prices, live=True):
+        self._p, self.is_live = prices, live
+
+    def prices(self):
+        return {s: {"ltp": v, "chg_pct": 1.23} for s, v in self._p.items()}
+
+
+def test_bot_uses_live_stream_prices():
+    early = pd.Timestamp("2026-12-11 10:25", tz=IST)
+    base = reply_for("/ready", scanner(clock=early))
+    entry = float(base.split("READY TO ENTER</b> near ₹")[1].split()[0].replace(",", ""))
+    live_px = round(entry + 0.05, 2)
+    r = reply_for("/ready", scanner(clock=early, live=FakeLive({"SBIN": live_px})))
+    assert "🔴 live prices" in r and f"🔴 LIVE <b>₹{live_px:,.2f}" in r
+    c = reply_for("/calls", scanner(clock=early, live=FakeLive({"SBIN": live_px})))
+    assert f"🔴 LIVE <b>₹{live_px:,.2f}" in c
+    s = reply_for("SBIN", scanner(clock=early, live=FakeLive({"SBIN": 123.45})))
+    assert "🔴 LIVE ₹123.45 (+1.23%)" in s
+
+
+def test_bot_without_or_with_closed_stream_uses_candles():
+    early = pd.Timestamp("2026-12-11 10:25", tz=IST)
+    for lf in (None, FakeLive({"SBIN": 1.0}, live=False)):
+        r = reply_for("/ready", scanner(clock=early, live=lf))
+        assert "live prices" not in r and "Now <b>₹" in r
+
+    class Broken:
+        is_live = True
+
+        def prices(self):
+            raise RuntimeError("stream down")
+
+    assert "Now <b>₹" in reply_for("/ready", scanner(clock=early, live=Broken()))

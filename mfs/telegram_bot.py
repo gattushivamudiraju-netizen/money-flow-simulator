@@ -74,7 +74,7 @@ def _btn(text: str, data: str) -> dict:
     return {"text": text, "callback_data": data}
 
 
-def call_card(c: dict, now: pd.Timestamp) -> str:
+def call_card(c: dict, now: pd.Timestamp, live: bool = False) -> str:
     """One call as a small card: header, aligned price block, result, headline."""
     icon = "🟢" if c["side"] == "BUY" else "🔴"
     star = " · ⭐ Strong" if c.get("strength") == "Strong" else ""
@@ -92,7 +92,7 @@ def call_card(c: dict, now: pd.Timestamp) -> str:
     lp, mv = c.get("last_price"), c.get("move_r")
     if lp is not None and not pd.isna(lp):
         mv_txt = "" if mv is None or pd.isna(mv) else f" ({mv:+.1f}R {'in favour' if mv >= 0 else 'against'})"
-        lines.insert(1, f"💹 Now <b>₹{lp:,.2f}</b>{mv_txt}")
+        lines.insert(1, f"{'🔴 LIVE' if live else '💹 Now'} <b>₹{lp:,.2f}</b>{mv_txt}")
     state = c.get("entry_state") or ""
     if state == "ready":
         lines.insert(1, f"🟢 <b>READY TO ENTER</b> near ₹{c['entry']:,.2f}")
@@ -119,7 +119,7 @@ class Scanner:
 
     def __init__(self, provider=None, interval_min: int = 5, max_price: float = 1000.0,
                  lookback_min: int = 60, cache_ttl: float = 120.0,
-                 clock: Callable[[], pd.Timestamp] | None = None, news=None):
+                 clock: Callable[[], pd.Timestamp] | None = None, news=None, live=None):
         self._provider = provider
         self.interval_min = interval_min
         self.max_price = max_price
@@ -129,6 +129,7 @@ class Scanner:
         self._cache: dict[tuple, tuple[float, dict]] = {}
         self._lock = threading.Lock()
         self._news = news
+        self.live = live            # the dashboard's live price stream (LiveFeed), when the bot runs inside it
 
     @property
     def provider(self):
@@ -162,6 +163,19 @@ class Scanner:
             self._cache[key] = (time.monotonic(), out)
             return out
 
+    def live_prices(self) -> dict[str, dict]:
+        """{symbol: {"ltp", "chg_pct", ...}} from the live stream while it is streaming, else {}."""
+        lf = self.live
+        try:
+            if lf is None or not lf.is_live:
+                return {}
+            return {s: p for s, p in lf.prices().items() if p.get("ltp")}
+        except Exception:                # the bot must keep working without live prices
+            return {}
+
+    def _ltp(self) -> dict[str, float]:
+        return {s: float(p["ltp"]) for s, p in self.live_prices().items()}
+
     @property
     def news(self):
         if self._news is None:
@@ -192,14 +206,17 @@ class Scanner:
             news = {}
         now = self.clock()
         side = (side or "ALL").upper()
-        full = build_calls(data, max_price=self.max_price, strong_only=True, news=news, now=now)
+        ltp = self._ltp()
+        full = build_calls(data, max_price=self.max_price, strong_only=True, news=news, now=now,
+                           live_prices=ltp or None)
         tbl = full if side == "ALL" else full[full["side"] == side]
         day = max(d["ind"].index[-1].date() for d in data.values())
         sc = scorecard(tbl)
         which = {"BUY": "BUY calls", "SELL": "SELL calls"}.get(side, "Calls")
         wr = "—" if sc["win_rate"] is None else f"{sc['win_rate']:.0f}%"
         lines = [f"📋 <b>{which}</b> · {day:%a %d %b}",
-                 f"<i>Strong signals · stocks under ₹{self.max_price:,.0f}{_move_note()} · updated {now:%H:%M}</i>",
+                 f"<i>Strong signals · stocks under ₹{self.max_price:,.0f}{_move_note()} · updated {now:%H:%M:%S}"
+                 f"{' · 🔴 live prices' if ltp else ''}</i>",
                  "",
                  f"<b>{sc['calls']} calls</b> · ⏳ {sc['open']} open · 🎯 {sc['targets']} target · "
                  f"🛑 {sc['stops']} stop",
@@ -208,7 +225,7 @@ class Scanner:
         if tbl.empty:
             lines.append("No Strong calls in this session yet.")
         for _, c in tbl.head(limit).iterrows():
-            lines.append(call_card(c.to_dict(), now))
+            lines.append(call_card(c.to_dict(), now, live=c["symbol"] in ltp))
             lines.append("")
         if len(tbl) > limit:
             lines.append(f"<i>+{len(tbl) - limit} more on the dashboard.</i>")
@@ -231,11 +248,12 @@ class Scanner:
         if not data:
             return Reply("⚠️ Couldn't load market data right now. Try again in a minute.")
         now = self.clock()
-        full = build_calls(data, max_price=self.max_price, strong_only=True, now=now)
+        ltp = self._ltp()
+        full = build_calls(data, max_price=self.max_price, strong_only=True, now=now, live_prices=ltp or None)
         ready = full[full["entry_state"] == "ready"] if not full.empty else full
         live = market_open(now) and now.time() <= dtime(15, 20)
         buttons = {"inline_keyboard": [[_btn("🔄 Refresh", "rd"), _btn("📋 All calls", "c:ALL")]]}
-        lines = [f"🟢 <b>Ready to enter</b> · {now:%a %d %b %H:%M}",
+        lines = [f"🟢 <b>Ready to enter</b> · {now:%a %d %b %H:%M:%S}" + (" · 🔴 live prices" if ltp else ""),
                  f"<i>Strong calls from the last {READY_MAX_AGE_MIN} min, price still near the entry, "
                  f"stocks under ₹{self.max_price:,.0f}{_move_note()}</i>", ""]
         if not live:
@@ -250,10 +268,10 @@ class Scanner:
             except Exception:
                 news = {}
             ready = build_calls({s: data[s] for s in ready["symbol"]}, max_price=self.max_price,
-                                strong_only=True, news=news, now=now)
+                                strong_only=True, news=news, now=now, live_prices=ltp or None)
             ready = ready[ready["entry_state"] == "ready"]
             for _, c in ready.head(8).iterrows():
-                lines.append(call_card(c.to_dict(), now))
+                lines.append(call_card(c.to_dict(), now, live=c["symbol"] in ltp))
                 lines.append("")
         others = int(full["entry_state"].isin(["moved", "near_stop", "stale"]).sum()) if not full.empty else 0
         if others:
@@ -393,10 +411,15 @@ class Scanner:
         d = data.get(symbol)
         if not d:
             return f"⚠️ No data for <b>{html.escape(symbol)}</b>. Check the NSE symbol (e.g. SBIN, TATAPOWER)."
-        s = d["summary"]
+        s = dict(d["summary"])
+        lp = self.live_prices().get(symbol)
+        if lp:                                           # live price instead of the last candle close
+            s["price"] = float(lp["ltp"])
+            if lp.get("chg_pct") is not None:
+                s["change_pct"] = float(lp["chg_pct"])
         bias_icon = {"Accumulation": "🟢", "Distribution": "🔴"}.get(s["bias"], "⚪")
         lines = [
-            f"📊 <b>{html.escape(symbol)}</b> · ₹{s['price']:,.2f} ({s['change_pct']:+.2f}%)",
+            f"📊 <b>{html.escape(symbol)}</b> · {'🔴 LIVE ' if lp else ''}₹{s['price']:,.2f} ({s['change_pct']:+.2f}%)",
             f"{bias_icon} {s['bias']} · score {s['score']:+.0f}",
             f"Net flow today: ₹{s['net_flow_cr']:,.2f} Cr",
             f"vs VWAP: {s['vwap_pos_pct']:+.2f}% · Volume: {s['rvol']:.2f}x normal",
