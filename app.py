@@ -24,7 +24,7 @@ from mfs.simulation import BacktestConfig, backtest_order_blocks, equity_curve, 
 from mfs.trade_plan import STATUS_ICON, add_plans
 from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
 from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
-from mfs.livefeed import LiveFeed, fetch_bucket, live_bars
+from mfs.livefeed import LiveFeed, fetch_bucket, live_bars, live_long_bar
 from mfs.safety import ERRORS as SAFETY_ERRORS, guard
 from mfs.river import money_river_html, river_frames, river_items, river_payload
 from mfs.steady import CandleStore, signature, steady_page
@@ -95,6 +95,12 @@ provider = get_provider(provider_name)
 
 INTERVAL_MIN = {"1m": 1, "5m": 5, "15m": 15, "30m": 30}
 INTERVALS = list(INTERVAL_MIN)
+# longer candles for the deep-dive chart only: (history to load, label). Yahoo serves these for any NSE stock.
+LONG_CANDLES = {"1d": ("1y", "Day"), "1wk": ("5y", "Week"), "1mo": ("10y", "Month")}
+
+
+def candle_label(iv: str) -> str:
+    return LONG_CANDLES[iv][1] if iv in LONG_CANDLES else f"{iv[:-1]} min"
 
 
 @st.cache_resource(show_spinner=False)
@@ -131,17 +137,45 @@ def load(symbols, interval, period) -> dict[str, pd.DataFrame]:
         return {}
 
 
+def load_long(sym: str, iv: str) -> dict[str, pd.DataFrame]:
+    """Day, week or month candles for one stock, from Yahoo; today's live prices move the newest candle."""
+    from mfs.providers.yahoo import YahooProvider
+
+    hist = LONG_CANDLES[iv][0]
+    try:
+        data = candle_store().get(((sym,), iv, hist, "yahoo"), fetch_bucket(15),
+                                  lambda: YahooProvider().get_bars([sym], iv, hist), first_load=_first_load)
+        out = {}
+        for s_, df_ in (data or {}).items():
+            df_ = df_.copy()
+            df_.index = df_.index.tz_convert(IST).normalize()          # one candle per day / week / month
+            df_ = df_[~df_.index.duplicated(keep="last")]
+            lf = globals().get("live_feed")
+            if lf is not None and globals().get("LIVE_EVERY"):
+                df_ = live_long_bar(df_, lf.tick_history(s_), iv)
+            out[s_] = df_
+        return out
+    except Exception as exc:
+        st.error(f"Could not load {candle_label(iv).lower()} candles from Yahoo Finance: {exc}")
+        return {}
+
+
 # ---------------------------------------------------------------- chart
 def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: int = 720,
-                signals: pd.DataFrame | None = None) -> go.Figure:
+                signals: pd.DataFrame | None = None, long_iv: str | None = None) -> go.Figure:
+    """long_iv = "1d" / "1wk" / "1mo" for day, week or month candles: no VWAP (it is a one-session line)
+    and the bottom panel shows each candle's own money flow."""
     x = ind.index.tz_convert(IST).tz_localize(None)
+    flow_title = ("Money flow per candle, ₹ Cr" if long_iv
+                  else "Cumulative money flow, ₹ Cr (resets each session)")
     fig = make_subplots(
         rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.035, row_heights=[0.6, 0.18, 0.22],
-        subplot_titles=(title, "Volume  (gold = big print)", "Cumulative money flow, ₹ Cr (resets each session)"),
+        subplot_titles=(title, "Volume  (gold = big print)", flow_title),
     )
     fig.add_trace(go.Candlestick(x=x, open=ind["open"], high=ind["high"], low=ind["low"], close=ind["close"],
                                  name="Price", increasing_line_color=GREEN, decreasing_line_color=RED), 1, 1)
-    fig.add_trace(go.Scatter(x=x, y=ind["vwap"], name="VWAP", line=dict(color=GOLD, width=1.4)), 1, 1)
+    if not long_iv:
+        fig.add_trace(go.Scatter(x=x, y=ind["vwap"], name="VWAP", line=dict(color=GOLD, width=1.4)), 1, 1)
 
     bp = ind[ind["big_print"]]
     if len(bp):
@@ -212,9 +246,14 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
 
     vol_colors = np.where(ind["big_print"], GOLD, np.where(ind["close"] >= ind["open"], GREEN, RED))
     fig.add_trace(go.Bar(x=x, y=ind["volume"], marker_color=vol_colors, name="Volume", showlegend=False), 2, 1)
-    flow = ind["cum_flow"] / CRORE
-    fig.add_trace(go.Scatter(x=x, y=flow, name="Cum. flow", fill="tozeroy",
-                             line=dict(color=GREEN if flow.iloc[-1] >= 0 else RED, width=1.5)), 3, 1)
+    if long_iv:
+        flow = ind["money_flow"] / CRORE
+        fig.add_trace(go.Bar(x=x, y=flow, name="Money flow", showlegend=False,
+                             marker_color=np.where(flow >= 0, GREEN, RED)), 3, 1)
+    else:
+        flow = ind["cum_flow"] / CRORE
+        fig.add_trace(go.Scatter(x=x, y=flow, name="Cum. flow", fill="tozeroy",
+                                 line=dict(color=GREEN if flow.iloc[-1] >= 0 else RED, width=1.5)), 3, 1)
 
     lo, hi = float(ind["low"].min()), float(ind["high"].max())
     if signals is not None and not signals.empty and "entry" in signals.columns:
@@ -226,8 +265,10 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
     fig.update_yaxes(range=[lo - span_pad, hi + span_pad], row=1, col=1)
     fig.update_layout(height=height, margin=dict(l=10, r=10, t=40, b=10), hovermode="x unified",
                       legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0))
-    fig.update_xaxes(rangeslider_visible=False,
-                     rangebreaks=[dict(bounds=["sat", "mon"]), dict(bounds=[15.5, 9.25], pattern="hour")])
+    # skip nights and weekends on minute charts; day candles skip weekends; week / month candles skip nothing
+    breaks = ([] if long_iv in ("1wk", "1mo") else [dict(bounds=["sat", "mon"])] if long_iv == "1d"
+              else [dict(bounds=["sat", "mon"]), dict(bounds=[15.5, 9.25], pattern="hour")])
+    fig.update_xaxes(rangeslider_visible=False, rangebreaks=breaks)
     return fig
 
 
@@ -236,7 +277,10 @@ st.sidebar.title("📈 Money Flow Simulator")
 mode = st.sidebar.radio("Mode", ["Live money flow", "📋 Trade calls", "Stock deep dive", "Replay & backtest"])
 
 def _sync_interval(src: str, dst: str) -> None:
-    """Keep the sidebar's Bar interval and the candle picker above the deep-dive chart the same."""
+    """Keep the sidebar's Bar interval and the candle picker above the deep-dive chart the same.
+    Day / week / month candles exist only on the deep-dive chart, so they leave the sidebar as it is."""
+    if dst == "bar_interval" and st.session_state[src] not in INTERVALS:
+        return
     st.session_state[dst] = st.session_state[src]
 
 
@@ -764,6 +808,14 @@ def _follow_interval() -> None:
         st.rerun(scope="app")
 
 
+def _candle_picker(current: str) -> None:
+    """Candle size picker right above the deep-dive chart: the minute sizes are the same setting as the
+    sidebar's Bar interval; day, week and month are for this chart only."""
+    st.session_state.dd_interval = current
+    st.radio("Candles", INTERVALS + list(LONG_CANDLES), key="dd_interval", horizontal=True,
+             format_func=candle_label, on_change=_sync_interval, args=("dd_interval", "bar_interval"))
+
+
 def deep_dive_page() -> None:
     _follow_interval()
     c1, c2 = st.columns([2, 1])
@@ -787,7 +839,10 @@ def deep_dive_page() -> None:
     def _live_body() -> None:
         """Price, chart and signals: redrawn every 2 seconds while live prices stream."""
         _follow_interval()
-        data = load([sym], interval, period)
+        long_iv = st.session_state.get("dd_interval")
+        long_iv = long_iv if long_iv in LONG_CANDLES else None
+        iv_label = candle_label(long_iv or interval)
+        data = load_long(sym, long_iv) if long_iv else load([sym], interval, period)
         df = data.get(sym)
         if df is not None and not df.empty and live_feed is not None and LIVE_EVERY:
             st.caption("🟢 **Live chart**: the last candle moves with every trade, and a new candle starts "
@@ -798,7 +853,35 @@ def deep_dive_page() -> None:
         ind = add_indicators(df, spike_mult=spike)
         blocks = obs_for(ind)
         s = summarize(sym, ind, sector_of(sym))
-        data_caption(data)
+        if long_iv:
+            st.caption(f"{iv_label} candles from Yahoo Finance · {len(ind)} candles since {ind.index[0]:%b %Y} · "
+                       f"newest {ind.index[-1]:%a %d %b %Y}")
+        else:
+            data_caption(data)
+
+        if long_iv:
+            # session-only numbers (VWAP, today's flow, BUY/SELL signals that exit by 15:20) mean nothing here
+            m = st.columns(4)
+            m[0].metric("Price", f"₹{s['price']:,.2f}", f"{s['change_pct']:+.2f}% vs last {iv_label.lower()}")
+            m[1].metric(f"Money flow this {iv_label.lower()}", fmt_cr(s["net_flow_cr"]))
+            m[2].metric("Volume vs normal", f"{float(ind['rvol'].iloc[-1]):.2f}x")
+            m[3].metric("Fresh order blocks", sum(b.status == "fresh" for b in blocks))
+            _candle_picker(long_iv or interval)
+            show_fig(price_chart(ind, blocks, f"{sym} · {iv_label} candles", long_iv=long_iv), "dd_chart")
+            st.caption("BUY / SELL signals, VWAP and big-print lists are built for minute candles (one trading "
+                       "day each), so they're left out on day, week and month candles. Gold volume bars still mark "
+                       "unusually heavy candles.")
+            st.subheader("Order blocks")
+            obf = blocks_to_frame(blocks).iloc[::-1].head(25)
+            for col in ["start", "confirmed", "mitigated_at", "invalidated_at"]:
+                obf[col] = pd.to_datetime(obf[col]).dt.strftime("%d %b %Y")
+            show_table(obf, column_config={
+                "top": st.column_config.NumberColumn(format="%.2f"),
+                "bottom": st.column_config.NumberColumn(format="%.2f"),
+                "strength": st.column_config.NumberColumn("Strength (ATR)", format="%.1f"),
+                "vol_ratio": st.column_config.NumberColumn("Volume x", format="%.1f"),
+            })
+            return
 
         m = st.columns(3) + st.columns(3)
         m[0].metric("Price", f"₹{s['price']:,.2f}", f"{s['change_pct']:+.2f}%")
@@ -817,12 +900,8 @@ def deep_dive_page() -> None:
             shown = [b for b in blocks if b.invalidated_at is None or b.invalidated_at >= start]
         else:
             visible, start, shown = ind, None, blocks
-        # candle size picker right above the chart (same setting as the sidebar's Bar interval)
-        st.session_state.dd_interval = interval
-        st.radio("Candles", INTERVALS, key="dd_interval", horizontal=True,
-                 format_func=lambda v: f"{v[:-1]} min", on_change=_sync_interval,
-                 args=("dd_interval", "bar_interval"))
-        show_fig(price_chart(visible, shown, f"{sym} · {interval} bars", clip_start=start,
+        _candle_picker(interval)
+        show_fig(price_chart(visible, shown, f"{sym} · {iv_label} candles", clip_start=start,
                              signals=sigs if show_signals else None), "dd_chart")
 
         st.subheader("BUY / SELL signals")

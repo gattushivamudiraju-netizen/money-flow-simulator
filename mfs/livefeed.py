@@ -345,6 +345,38 @@ def live_bars(df: pd.DataFrame, ticks: list[tuple[int, float, int]], minutes: in
     return out
 
 
+def live_long_bar(df: pd.DataFrame, ticks: list[tuple[int, float, int]], freq: str,
+                  now: pd.Timestamp | None = None) -> pd.DataFrame:
+    """Day, week or month candles (freq "1d", "1wk", "1mo", indexed at the period's first day, IST midnight)
+    updated with today's live ticks: they move the current candle's high, low and close, or start it when
+    the data source hasn't published it yet."""
+    if df is None or df.empty or not ticks:
+        return df
+    now = (now or pd.Timestamp.now(tz=IST)).tz_convert(IST)
+    start = now.normalize()
+    if freq == "1wk":
+        start -= pd.Timedelta(days=now.weekday())
+    elif freq == "1mo":
+        start = start.replace(day=1)
+    out = df.copy()
+    tk = pd.DataFrame(ticks, columns=["ms", "price", "qty"])
+    tk["t"] = pd.to_datetime(tk["ms"], unit="ms", utc=True).dt.tz_convert(IST)
+    tk = tk[(tk["t"] >= now.normalize()) & (tk["t"] <= now + pd.Timedelta(seconds=5))]
+    last = out.index[-1].tz_convert(IST)
+    if tk.empty or last > start:
+        return out
+    hi, lo, close = float(tk["price"].max()), float(tk["price"].min()), float(tk["price"].iloc[-1])
+    if last == start:                                     # the current candle: extend it
+        row = out.index[-1]
+        out.at[row, "high"] = max(float(out.at[row, "high"]), hi)
+        out.at[row, "low"] = min(float(out.at[row, "low"]), lo)
+        out.at[row, "close"] = close
+        return out
+    new = pd.DataFrame({"open": [float(tk["price"].iloc[0])], "high": [hi], "low": [lo], "close": [close],
+                        "volume": [float(tk["qty"].sum())]}, index=pd.DatetimeIndex([start]))
+    return pd.concat([out, new[out.columns.intersection(new.columns)]])
+
+
 def fetch_bucket(minutes: int, now: pd.Timestamp | None = None, settle_s: int = 20, min_every: int = 3) -> str:
     """Label that changes once per candle, used to decide when to fetch candles again.
 
