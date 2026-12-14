@@ -180,10 +180,37 @@ class FallbackProvider(DataProvider):
             self.last_note = ""
         except Exception as exc:
             out, self.last_note = {}, f"{self.primary.name} failed ({exc}); used {self.backup.name}"
+        # Upstox publishes the previous session's candles late (overnight its intraday endpoint is already
+        # empty for the new day), so it can still end on an older session. Ask the backup for those too.
+        latest = expected_session()
         missing = [s for s in symbols if s not in out]
-        if missing:
+        stale = [s for s in symbols if s in out and out[s].index[-1].tz_convert(IST).date() < latest]
+        if missing or stale:
             try:
-                out.update(self.backup.get_bars(missing, interval, period))
+                extra = self.backup.get_bars(missing + stale, interval, period)
             except Exception:
-                pass
+                extra = {}
+            newer = 0
+            for s, df in (extra or {}).items():
+                if df is None or df.empty:
+                    continue
+                if s not in out:
+                    out[s] = df
+                elif df.index[-1] > out[s].index[-1]:
+                    out[s], newer = df, newer + 1
+            if newer and not self.last_note:
+                self.last_note = (f"{self.primary.name} has no candles for {latest:%a %d %b} yet, so "
+                                  f"{newer} stock{'s' if newer != 1 else ''} use {self.backup.name}")
         return out
+
+
+def expected_session(now: pd.Timestamp | None = None) -> date:
+    """The newest trading session that should have candles by now: today from 9:15 IST on a weekday,
+    otherwise the weekday before (exchange holidays aren't known here)."""
+    now = (now or pd.Timestamp.now(tz=IST)).tz_convert(IST)
+    d = now.date()
+    if now.weekday() >= 5 or now.hour * 60 + now.minute < 9 * 60 + 15:
+        d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d

@@ -119,3 +119,36 @@ def test_history_is_cached_and_only_today_refetched():
     second = len(p.urls) - first
     assert first == 4 and second == 2                       # 2nd refresh: intraday only
     assert all("/intraday/" in u for u in p.urls[first:])
+
+
+def test_expected_session():
+    from mfs.providers.upstox import expected_session
+    ist = "Asia/Kolkata"
+    assert str(expected_session(pd.Timestamp("2026-12-15 04:11", tz=ist))) == "2026-12-14"   # Tue night -> Mon
+    assert str(expected_session(pd.Timestamp("2026-12-14 08:00", tz=ist))) == "2026-12-11"   # Mon early -> Fri
+    assert str(expected_session(pd.Timestamp("2026-12-14 10:00", tz=ist))) == "2026-12-14"
+    assert str(expected_session(pd.Timestamp("2026-12-13 12:00", tz=ist))) == "2026-12-11"   # Sunday -> Fri
+
+
+def test_fallback_replaces_old_session_with_newer_backup():
+    class Stale(DataProvider):
+        name = "Upstox"
+
+        def get_bars(self, symbols, interval="5m", period="5d"):
+            idx = pd.date_range("2020-01-03 15:00", periods=2, freq="5min", tz="Asia/Kolkata")
+            return {s: pd.DataFrame({"open": 1.0, "high": 1, "low": 1, "close": 1, "volume": 1}, index=idx)
+                    for s in symbols}
+
+    class Fresh(DataProvider):
+        name = "Yahoo"
+
+        def get_bars(self, symbols, interval="5m", period="5d"):
+            idx = pd.date_range(pd.Timestamp.now(tz="Asia/Kolkata").floor("5min"), periods=2, freq="5min")
+            return {s: pd.DataFrame({"open": 2.0, "high": 2, "low": 2, "close": 2, "volume": 1}, index=idx)
+                    for s in symbols if s != "OLDONLY"}
+
+    fb = FallbackProvider(Stale(), Fresh())
+    out = fb.get_bars(["SBIN", "OLDONLY"])
+    assert out["SBIN"]["open"].iloc[-1] == 2.0           # newer session from the backup
+    assert out["OLDONLY"]["open"].iloc[-1] == 1.0        # backup had nothing: keep what Upstox gave
+    assert "no candles for" in fb.last_note
