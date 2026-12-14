@@ -128,9 +128,15 @@ class UpstoxProvider(DataProvider):
             hist = self._hist_cache.get(ck)
             if hist is None:
                 hist = parse_candles(self._get_json(f"{API}/{enc}/{unit}/{n}/{end:%Y-%m-%d}/{start:%Y-%m-%d}"))
-                if len(self._hist_cache) > 2000:
-                    self._hist_cache.clear()
-                self._hist_cache[ck] = hist
+                # Remember the answer only once it reaches the last weekday asked for. Right after midnight
+                # Upstox may not have the previous session yet; caching that would hide it until the next day.
+                last_wd = end
+                while last_wd.weekday() >= 5:
+                    last_wd -= timedelta(days=1)
+                if not hist.empty and hist.index[-1].tz_convert(IST).date() >= last_wd:
+                    if len(self._hist_cache) > 2000:
+                        self._hist_cache.clear()
+                    self._hist_cache[ck] = hist
             frames.append(hist)
         frames.append(parse_candles(self._get_json(f"{API}/intraday/{enc}/{unit}/{n}")))
         frames = [f for f in frames if not f.empty]

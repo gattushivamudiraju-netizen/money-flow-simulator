@@ -112,7 +112,19 @@ def test_provider_selection(monkeypatch):
 
 
 def test_history_is_cached_and_only_today_refetched():
-    p = FakeUpstox()
+    from datetime import timedelta
+    last_wd = pd.Timestamp.now(tz="Asia/Kolkata").normalize() - timedelta(days=1)
+    while last_wd.weekday() >= 5:
+        last_wd -= timedelta(days=1)
+
+    class Full(FakeUpstox):                              # history that reaches the last weekday
+        def _get_json(self, url, auth=True):
+            if "/intraday/" in url:
+                return super()._get_json(url, auth)
+            self.urls.append(url)
+            return {"data": {"candles": [candle((last_wd + timedelta(hours=15, minutes=25)).isoformat(), 99)]}}
+
+    p = Full()
     p.get_bars(["SBIN", "M&M"], "5m", "5d")
     first = len(p.urls)
     p.get_bars(["SBIN", "M&M"], "5m", "5d")
@@ -152,3 +164,31 @@ def test_fallback_replaces_old_session_with_newer_backup():
     assert out["SBIN"]["open"].iloc[-1] == 2.0           # newer session from the backup
     assert out["OLDONLY"]["open"].iloc[-1] == 1.0        # backup had nothing: keep what Upstox gave
     assert "no candles for" in fb.last_note
+
+
+def test_incomplete_history_is_asked_again():
+    """If Upstox's history doesn't reach the last weekday yet (just after midnight), don't remember it."""
+    from datetime import timedelta
+    today = pd.Timestamp.now(tz="Asia/Kolkata").normalize()
+    last_wd = today - timedelta(days=1)
+    while last_wd.weekday() >= 5:
+        last_wd -= timedelta(days=1)
+
+    class Hist(FakeUpstox):
+        newest = last_wd - timedelta(days=7)
+
+        def _get_json(self, url, auth=True):
+            self.urls.append(url)
+            if "/intraday/" in url:
+                return {"data": {"candles": []}}
+            return {"data": {"candles": [candle((self.newest + timedelta(hours=15, minutes=25)).isoformat(), 99)]}}
+
+    p = Hist()
+    p._bars_for("NSE_EQ|X", "minutes", 5, 5)
+    p._bars_for("NSE_EQ|X", "minutes", 5, 5)
+    assert sum("/intraday/" not in u for u in p.urls) == 2          # incomplete: asked again
+    p.newest, p.urls = last_wd, []
+    p._bars_for("NSE_EQ|X", "minutes", 5, 5)
+    df = p._bars_for("NSE_EQ|X", "minutes", 5, 5)
+    assert sum("/intraday/" not in u for u in p.urls) == 1          # complete: remembered
+    assert df.index[-1].date() == last_wd.date()

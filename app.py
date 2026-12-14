@@ -24,7 +24,7 @@ from mfs.simulation import BacktestConfig, backtest_order_blocks, equity_curve, 
 from mfs.trade_plan import STATUS_ICON, add_plans
 from mfs.trade_signals import SignalConfig, generate_signals, latest_signal
 from mfs.universe import ALERT_SYMBOLS, SECTORS, sector_of
-from mfs.livefeed import LiveFeed, fetch_bucket, live_bars, live_long_bar
+from mfs.livefeed import LiveFeed, fetch_bucket, live_bars, live_long_bar, market_window
 from mfs.safety import ERRORS as SAFETY_ERRORS, guard
 from mfs.river import money_river_html, river_frames, river_items, river_payload
 from mfs.steady import CandleStore, signature, steady_page
@@ -113,6 +113,20 @@ def _first_load(loader):
         return loader()
 
 
+def same_session(data: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """While the market is closed every section shows the same last session: stocks whose candles end on
+    an older day (their data source hasn't published the latest session yet) are left out, with a note."""
+    if len(data) < 2 or market_window(pd.Timestamp.now(tz=IST)):
+        return data
+    newest = max(df_.index[-1].date() for df_ in data.values())
+    keep = {s_: df_ for s_, df_ in data.items() if df_.index[-1].date() == newest}
+    if len(keep) < len(data):
+        n = len(data) - len(keep)
+        st.caption(f"{n} stock{'s' if n != 1 else ''} without candles for {newest:%a %d %b} yet "
+                   f"{'are' if n != 1 else 'is'} left out, so every section shows the same session.")
+    return keep
+
+
 def load(symbols, interval, period) -> dict[str, pd.DataFrame]:
     """Candles for the symbols. Only the very first load waits (with a spinner); after that a new candle is
     fetched in the background and the page keeps showing the last data meanwhile, so it never blinks."""
@@ -126,6 +140,7 @@ def load(symbols, interval, period) -> dict[str, pd.DataFrame]:
         if lf is not None and globals().get("LIVE_EVERY"):
             now_ = pd.Timestamp.now(tz=IST)            # newest candle of every stock kept up to date by live ticks
             data = {s_: live_bars(df_, lf.tick_history(s_), mins, now_) for s_, df_ in data.items()}
+        data = same_session(data)
         note = getattr(provider, "last_note", "")
         if note:
             hint = (" **Your Upstox token may have expired:** make a new Analytics Token on Upstox and put it "
