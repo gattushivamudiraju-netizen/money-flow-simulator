@@ -187,8 +187,11 @@ def test_incomplete_history_is_asked_again():
     p._bars_for("NSE_EQ|X", "minutes", 5, 5)
     p._bars_for("NSE_EQ|X", "minutes", 5, 5)
     hist_urls = [u for u in p.urls if "/intraday/" not in u]
-    assert len(hist_urls) == 4                                       # incomplete: asked again each time,
-    assert f"/{today:%Y-%m-%d}/" in hist_urls[1]                     # the second time up to today
+    assert len(hist_urls) == 2                                       # short: asked once more up to today,
+    assert f"/{today:%Y-%m-%d}/" in hist_urls[1]                     # then not again for 15 minutes
+    p._hist_short = {k: (0, v[1]) for k, v in p._hist_short.items()}  # 15 minutes later
+    p._bars_for("NSE_EQ|X", "minutes", 5, 5)
+    assert len([u for u in p.urls if "/intraday/" not in u]) == 4    # asked again
 
     class EndExclusive(Hist):                                        # Monday only when asked up to today
         def _get_json(self, url, auth=True):
@@ -199,7 +202,7 @@ def test_incomplete_history_is_asked_again():
 
     df = EndExclusive()._bars_for("NSE_EQ|X", "minutes", 5, 5)
     assert df.index[-1].date() == last_wd.date()
-    p.newest, p.urls = last_wd, []
+    p.newest, p.urls, p._hist_short = last_wd, [], {}
     p._bars_for("NSE_EQ|X", "minutes", 5, 5)
     df = p._bars_for("NSE_EQ|X", "minutes", 5, 5)
     assert sum("/intraday/" not in u for u in p.urls) == 1          # complete: remembered

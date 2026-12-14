@@ -90,7 +90,16 @@ def fmt_cr(x: float) -> str:
 
 
 provider_name = config.get("DATA_PROVIDER", "auto")
-provider = get_provider(provider_name)
+
+
+@st.cache_resource(show_spinner=False)
+def _provider(name: str, token_set: bool):
+    """One data provider for the whole app, so its day cache of past sessions is kept between refreshes
+    (a new one on every rerun downloaded the history again each time, using up Upstox requests)."""
+    return get_provider(name)
+
+
+provider = _provider(provider_name, bool(config.get("UPSTOX_ANALYTICS_TOKEN")))
 
 
 INTERVAL_MIN = {"1m": 1, "5m": 5, "15m": 15, "30m": 30}

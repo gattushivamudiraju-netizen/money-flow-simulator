@@ -72,6 +72,7 @@ class UpstoxProvider(DataProvider):
         # past sessions never change, so they are downloaded once per day and reused;
         # each refresh then only fetches today's candles (halves the Upstox requests)
         self._hist_cache: dict[tuple, pd.DataFrame] = {}
+        self._hist_short: dict[tuple, tuple[float, pd.DataFrame]] = {}   # missing the last session: retry later
 
     # ------------------------------------------------------------ http
     def _get_json(self, url: str, auth: bool = True) -> dict:
@@ -126,6 +127,9 @@ class UpstoxProvider(DataProvider):
             end = today - timedelta(days=1)
             ck = (key, unit, n, start, end)
             hist = self._hist_cache.get(ck)
+            short = self._hist_short.get(ck)
+            if hist is None and short is not None and time.time() < short[0]:
+                hist = short[1]                  # asked recently and still short: don't ask again yet
             if hist is None:
                 hist = parse_candles(self._get_json(f"{API}/{enc}/{unit}/{n}/{end:%Y-%m-%d}/{start:%Y-%m-%d}"))
                 # Remember the answer only once it reaches the last weekday asked for. Right after midnight
@@ -148,6 +152,11 @@ class UpstoxProvider(DataProvider):
                     if len(self._hist_cache) > 2000:
                         self._hist_cache.clear()
                     self._hist_cache[ck] = hist
+                    self._hist_short.pop(ck, None)
+                else:                            # ask again in 15 minutes (keeps within Upstox's request limits)
+                    if len(self._hist_short) > 2000:
+                        self._hist_short.clear()
+                    self._hist_short[ck] = (time.time() + 15 * 60, hist)
             frames.append(hist)
         frames.append(parse_candles(self._get_json(f"{API}/intraday/{enc}/{unit}/{n}")))
         frames = [f for f in frames if not f.empty]

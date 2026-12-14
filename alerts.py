@@ -47,13 +47,17 @@ def scan(cfg: AlertConfig, now: pd.Timestamp) -> list[dict]:
         print(provider.last_note)
     candidates = []
     for sym, df in data.items():
-        df = closed_bars(df, now, cfg.interval_minutes)
-        if len(df) < 30:
+        try:                                   # one stock's odd data must not stop the whole scan
+            df = closed_bars(df, now, cfg.interval_minutes)
+            if len(df) < 30:
+                continue
+            if float(df["close"].iloc[-1]) >= cfg.max_price:
+                continue
+            ind = add_indicators(df)
+            sigs = generate_signals(ind, detect_order_blocks(df), SignalConfig())
+        except Exception as exc:
+            print(f"Skipped {sym}: {type(exc).__name__}: {exc}")
             continue
-        if float(df["close"].iloc[-1]) >= cfg.max_price:
-            continue
-        ind = add_indicators(df)
-        sigs = generate_signals(ind, detect_order_blocks(df), SignalConfig())
         if sigs.empty:
             continue
         for _, s in sigs.iterrows():
