@@ -151,7 +151,8 @@ def load(symbols, interval, period) -> dict[str, pd.DataFrame]:
             st.warning(f"{note}.{hint}")
         return data
     except Exception as exc:  # network down, bad key, etc.
-        st.error(f"Could not load data from {provider.name}: {exc}")
+        st.caption(f"⚠️ Couldn't load candles from {provider.name} just now ({type(exc).__name__}: "
+                   f"{str(exc)[:120]}). The app tries again by itself on the next refresh.")
         return {}
 
 
@@ -174,7 +175,8 @@ def load_long(sym: str, iv: str) -> dict[str, pd.DataFrame]:
             out[s_] = df_
         return out
     except Exception as exc:
-        st.error(f"Could not load {candle_label(iv).lower()} candles from Yahoo Finance: {exc}")
+        st.caption(f"⚠️ Couldn't load {candle_label(iv).lower()} candles from Yahoo Finance just now "
+                   f"({type(exc).__name__}). Pick a minute size, or wait for the next refresh.")
         return {}
 
 
@@ -866,7 +868,9 @@ def deep_dive_page() -> None:
             st.caption("🟢 **Live chart**: the last candle moves with every trade, and a new candle starts "
                        "by itself each interval.")
         if df is None or df.empty:
-            st.warning(f"No data for {sym}.")
+            st.warning(f"No {iv_label.lower() + ' ' if long_iv else ''}candles for {sym} right now. "
+                       "Pick another candle size, or wait for the next refresh.")
+            _candle_picker(long_iv or interval)         # keep the picker, so another size can be chosen
             return
         ind = add_indicators(df, spike_mult=spike)
         blocks = obs_for(ind)
