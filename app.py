@@ -93,7 +93,8 @@ provider_name = config.get("DATA_PROVIDER", "auto")
 provider = get_provider(provider_name)
 
 
-INTERVAL_MIN = {"1m": 1, "5m": 5, "15m": 15}
+INTERVAL_MIN = {"1m": 1, "5m": 5, "15m": 15, "30m": 30}
+INTERVALS = list(INTERVAL_MIN)
 
 
 @st.cache_resource(show_spinner=False)
@@ -233,7 +234,18 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
 # ---------------------------------------------------------------- sidebar
 st.sidebar.title("📈 Money Flow Simulator")
 mode = st.sidebar.radio("Mode", ["Live money flow", "📋 Trade calls", "Stock deep dive", "Replay & backtest"])
-interval = st.sidebar.selectbox("Bar interval", ["1m", "5m", "15m"], index=1)
+
+def _sync_interval(src: str, dst: str) -> None:
+    """Keep the sidebar's Bar interval and the candle picker above the deep-dive chart the same."""
+    st.session_state[dst] = st.session_state[src]
+
+
+if "bar_interval" not in st.session_state:
+    st.session_state.bar_interval = "5m"
+interval = st.sidebar.selectbox("Bar interval", INTERVALS, key="bar_interval",
+                                on_change=_sync_interval, args=("bar_interval", "dd_interval"),
+                                help="Candle size for every page. The Stock deep dive also has this picker "
+                                     "right above its chart.")
 period_raw = st.sidebar.selectbox("History to load", ["1d", "5d", "1mo"], index=1)
 period = clamp_period(interval, period_raw)
 if period_raw == "1mo":
@@ -377,7 +389,7 @@ def data_caption(data: dict[str, pd.DataFrame]) -> None:
     today = pd.Timestamp.now(tz=IST).date()
     note = "" if last_ts.date() == today else "  ·  market closed, showing the last session"
     st.caption(f"Data as of {last_ts:%a %d %b %Y, %H:%M} IST · {provider.name}{note}"
-               f" · refreshed {datetime.now():%H:%M:%S}")
+               f" · refreshed {pd.Timestamp.now(tz=IST):%H:%M:%S} IST")   # server clock is UTC online
 
 
 def heatmap(tbl: pd.DataFrame) -> go.Figure:
@@ -564,14 +576,8 @@ def live_page() -> None:
                 "▶ Replay the day to watch the last session play from the open to the close, with streams "
                 "growing as the money moved and drop speed showing each moment's last 30 minutes."))
 
-    # ---- heatmap
-    st.subheader("🗺️ Money-flow heatmap")
-    show_fig(heatmap(tbl), "treemap")
-    st.caption("Tile size = turnover, colour = money-flow score (green = being bought, red = being sold), "
-               "▲▼ = latest signal. Hover a tile for details.")
-
     def watch_section() -> None:
-        """Redraws every 2 seconds while live prices stream (the river and heatmap above stay put)."""
+        """Redraws every 2 seconds while live prices stream (the river above and the heatmap below stay put)."""
         now_w = pd.Timestamp.now(tz=IST)
         tbl_ = apply_live(tbl, live_prices(), now_w)
         live_lbl = '<span class="live-dot"></span>LIVE' if LIVE_EVERY else "Now"
@@ -639,7 +645,7 @@ def live_page() -> None:
         dist_df = rank(dist_all[able.loc[dist_all.index]], "SELL")
         small = len(acc_all) + len(dist_all) - len(acc_df) - len(dist_df)
         hidden = len(tbl_) - len(acc_all) - len(dist_all)
-        st.subheader("👀 Best 5 stocks worth watching")
+        st.subheader("👀 Top 7 stocks worth watching")
         st.caption(f"Only stocks with a clear money-flow score: above +30 = accumulation (big money buying), below −30 "
                    f"= distribution (big money selling). {hidden} neutral stock{'s' if hidden != 1 else ''} hidden"
                    + (f", and {small} that usually move less than ₹{2 * _tp.MIN_TARGET_RS:,.0f} a day (too small for "
@@ -647,7 +653,7 @@ def live_page() -> None:
                    "✅ = the latest BUY/SELL signal points the same way; those show the trade plan (entry, stop-loss, "
                    "targets, current price) and whether you can still enter. Ready-to-enter stocks are listed first.")
         a, b = st.columns(2)
-        top_n = 5
+        top_n = 7                  # up to 7 per side (fewer when fewer stocks have a clear score)
         with a:
             st.markdown(f'<div class="fl-head in">🟢 Accumulation · best {min(top_n, len(acc_df))} of {len(acc_df)}</div>' +
                         watch_list(acc_df.head(top_n), True), unsafe_allow_html=True)
@@ -656,6 +662,12 @@ def live_page() -> None:
                         watch_list(dist_df.head(top_n), False), unsafe_allow_html=True)
 
     st.fragment(run_every=LIVE_EVERY)(guard("Stocks worth watching")(watch_section))()
+
+    # ---- heatmap
+    st.subheader("🗺️ Money-flow heatmap")
+    show_fig(heatmap(tbl), "treemap")
+    st.caption("Tile size = turnover, colour = money-flow score (green = being bought, red = being sold), "
+               "▲▼ = latest signal. Hover a tile for details.")
 
     # ---- today's signals
     st.subheader(f"🔔 Signals today ({nb + ns})")
@@ -745,7 +757,15 @@ def all_nse_symbols() -> list[str]:
     return sorted(nse_key_map())
 
 
+def _follow_interval() -> None:
+    """A candle size picked inside a refreshing section only reruns that section, where the page-wide
+    interval is still the old one: rerun the whole page so every part loads the new candles."""
+    if st.session_state.get("bar_interval", interval) != interval:
+        st.rerun(scope="app")
+
+
 def deep_dive_page() -> None:
+    _follow_interval()
     c1, c2 = st.columns([2, 1])
     extra = [x for x in all_nse_symbols() if x not in set(symbols)]
     options = list(symbols) + extra
@@ -766,6 +786,7 @@ def deep_dive_page() -> None:
 
     def _live_body() -> None:
         """Price, chart and signals: redrawn every 2 seconds while live prices stream."""
+        _follow_interval()
         data = load([sym], interval, period)
         df = data.get(sym)
         if df is not None and not df.empty and live_feed is not None and LIVE_EVERY:
@@ -796,6 +817,11 @@ def deep_dive_page() -> None:
             shown = [b for b in blocks if b.invalidated_at is None or b.invalidated_at >= start]
         else:
             visible, start, shown = ind, None, blocks
+        # candle size picker right above the chart (same setting as the sidebar's Bar interval)
+        st.session_state.dd_interval = interval
+        st.radio("Candles", INTERVALS, key="dd_interval", horizontal=True,
+                 format_func=lambda v: f"{v[:-1]} min", on_change=_sync_interval,
+                 args=("dd_interval", "bar_interval"))
         show_fig(price_chart(visible, shown, f"{sym} · {interval} bars", clip_start=start,
                              signals=sigs if show_signals else None), "dd_chart")
 
@@ -1486,3 +1512,20 @@ elif mode == "Stock deep dive":
         deep_dive_page()
 else:
     replay_page()
+
+
+def _wake_up() -> None:
+    """Restart the page by itself when the market opens or closes, or when live prices start streaming.
+
+    Auto refresh and the 2-second live updates are switched on or off only when the whole page runs. A tab
+    opened before 9:10 (or left open overnight) would otherwise keep showing the last session all day until
+    someone clicked something. This small check redraws nothing; it only restarts the page when needed."""
+    now_ = pd.Timestamp.now(tz=IST)
+    hours_now = now_.weekday() < 5 and dtime(9, 10) <= now_.time() <= dtime(15, 35)
+    feed_live_now = live_feed is not None and live_feed.is_live
+    if hours_now != _market_hours or (feed_live_now and not LIVE_EVERY):
+        st.rerun(scope="app")
+
+
+if mode != "Replay & backtest":
+    st.fragment(run_every=30)(_wake_up)()
