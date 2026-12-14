@@ -163,7 +163,7 @@ def test_fallback_replaces_old_session_with_newer_backup():
     out = fb.get_bars(["SBIN", "OLDONLY"])
     assert out["SBIN"]["open"].iloc[-1] == 2.0           # newer session from the backup
     assert out["OLDONLY"]["open"].iloc[-1] == 1.0        # backup had nothing: keep what Upstox gave
-    assert "no candles for" in fb.last_note
+    assert "didn't return" in fb.last_info and fb.last_note == ""
 
 
 def test_incomplete_history_is_asked_again():
@@ -186,7 +186,19 @@ def test_incomplete_history_is_asked_again():
     p = Hist()
     p._bars_for("NSE_EQ|X", "minutes", 5, 5)
     p._bars_for("NSE_EQ|X", "minutes", 5, 5)
-    assert sum("/intraday/" not in u for u in p.urls) == 2          # incomplete: asked again
+    hist_urls = [u for u in p.urls if "/intraday/" not in u]
+    assert len(hist_urls) == 4                                       # incomplete: asked again each time,
+    assert f"/{today:%Y-%m-%d}/" in hist_urls[1]                     # the second time up to today
+
+    class EndExclusive(Hist):                                        # Monday only when asked up to today
+        def _get_json(self, url, auth=True):
+            if "/intraday/" not in url and f"/{today:%Y-%m-%d}/" in url:
+                self.urls.append(url)
+                return {"data": {"candles": [candle((last_wd + timedelta(hours=15, minutes=25)).isoformat(), 98)]}}
+            return super()._get_json(url, auth)
+
+    df = EndExclusive()._bars_for("NSE_EQ|X", "minutes", 5, 5)
+    assert df.index[-1].date() == last_wd.date()
     p.newest, p.urls = last_wd, []
     p._bars_for("NSE_EQ|X", "minutes", 5, 5)
     df = p._bars_for("NSE_EQ|X", "minutes", 5, 5)

@@ -141,6 +141,9 @@ def load(symbols, interval, period) -> dict[str, pd.DataFrame]:
             now_ = pd.Timestamp.now(tz=IST)            # newest candle of every stock kept up to date by live ticks
             data = {s_: live_bars(df_, lf.tick_history(s_), mins, now_) for s_, df_ in data.items()}
         data = same_session(data)
+        info = getattr(provider, "last_info", "")
+        if info:
+            st.caption(f"ℹ️ {info}.")
         note = getattr(provider, "last_note", "")
         if note:
             hint = (" **Your Upstox token may have expired:** make a new Analytics Token on Upstox and put it "

@@ -133,6 +133,17 @@ class UpstoxProvider(DataProvider):
                 last_wd = end
                 while last_wd.weekday() >= 5:
                     last_wd -= timedelta(days=1)
+                if hist.empty or hist.index[-1].tz_convert(IST).date() < last_wd:
+                    # still short: ask once more up to today (in case the end date isn't counted), all IST dates
+                    try:
+                        more = parse_candles(self._get_json(
+                            f"{API}/{enc}/{unit}/{n}/{today:%Y-%m-%d}/{start:%Y-%m-%d}"))
+                        if not more.empty:
+                            hist = more[more.index.tz_convert(IST).date < today]   # today comes from intraday
+                    except RuntimeError:
+                        raise
+                    except Exception:
+                        pass
                 if not hist.empty and hist.index[-1].tz_convert(IST).date() >= last_wd:
                     if len(self._hist_cache) > 2000:
                         self._hist_cache.clear()
@@ -179,6 +190,7 @@ class FallbackProvider(DataProvider):
         self.primary, self.backup = primary, backup
         self.name = f"{primary.name} (backup: {backup.name})"
         self.last_note = ""
+        self.last_info = ""          # small grey note: the backup filled in a session
 
     def get_bars(self, symbols, interval="5m", period="5d"):
         try:
@@ -189,6 +201,7 @@ class FallbackProvider(DataProvider):
         # Upstox publishes the previous session's candles late (overnight its intraday endpoint is already
         # empty for the new day), so it can still end on an older session. Ask the backup for those too.
         latest = expected_session()
+        self.last_info = ""
         missing = [s for s in symbols if s not in out]
         stale = [s for s in symbols if s in out and out[s].index[-1].tz_convert(IST).date() < latest]
         if missing or stale:
@@ -204,9 +217,9 @@ class FallbackProvider(DataProvider):
                     out[s] = df
                 elif df.index[-1] > out[s].index[-1]:
                     out[s], newer = df, newer + 1
-            if newer and not self.last_note:
-                self.last_note = (f"{self.primary.name} has no candles for {latest:%a %d %b} yet, so "
-                                  f"{newer} stock{'s' if newer != 1 else ''} use {self.backup.name}")
+            if newer:
+                self.last_info = (f"{newer} stock{'s' if newer != 1 else ''}: {latest:%a %d %b} candles from "
+                                  f"{self.backup.name}, as {self.primary.name} didn't return that session")
         return out
 
 
