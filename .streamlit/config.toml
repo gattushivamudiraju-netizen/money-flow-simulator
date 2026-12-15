@@ -1,6 +1,32 @@
+# Apple-style dark theme (system colours from Apple's Human Interface Guidelines).
 [theme]
 base = "dark"
-primaryColor = "#26a69a"
+primaryColor = "#0A84FF"
+backgroundColor = "#000000"
+secondaryBackgroundColor = "#1C1C1E"
+textColor = "#F5F5F7"
+linkColor = "#0A84FF"
+redColor = "#FF453A"
+greenColor = "#30D158"
+blueColor = "#0A84FF"
+orangeColor = "#FF9F0A"
+yellowColor = "#FFD60A"
+violetColor = "#BF5AF2"
+grayColor = "#8E8E93"
+font = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Helvetica Neue', Inter, 'Segoe UI', Roboto, sans-serif"
+headingFont = "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', Inter, 'Segoe UI', Roboto, sans-serif"
+headingFontWeights = [700, 650, 600, 600, 600, 600]
+baseRadius = "12px"
+buttonRadius = "full"
+borderColor = "#2C2C2E"
+dataframeBorderColor = "#2C2C2E"
+dataframeHeaderBackgroundColor = "#1C1C1E"
+showWidgetBorder = false
+
+[theme.sidebar]
+backgroundColor = "#0D0D0F"
+secondaryBackgroundColor = "#1C1C1E"
+borderColor = "#1F1F22"
 
 [server]
 headless = true
@@ -8,3 +34,6 @@ runOnSave = false
 
 [browser]
 gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"

@@ -70,19 +70,19 @@ def river_frames(indicators: dict[str, pd.DataFrame], label_of=None, top: int = 
 
 
 _PAGE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-html,body{margin:0;background:transparent;font-family:"Source Sans Pro",system-ui,sans-serif;color:#e8eaed;overflow:hidden}
+html,body{margin:0;background:transparent;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Inter,"Segoe UI",Roboto,sans-serif;color:#f5f5f7;overflow:hidden}
 svg{width:100%;height:__H__px;display:block;overflow:visible}
-.lbl{font-size:13px;fill:#e8eaed} .amt{font-size:12px;font-weight:700}
-.cl{font-size:14px;font-weight:800;fill:#fff} .cs{font-size:12px;fill:#cfd3d8}
+.lbl{font-size:13px;fill:#f5f5f7} .amt{font-size:12px;font-weight:700}
+.cl{font-size:14px;font-weight:800;fill:#fff} .cs{font-size:12px;fill:#d1d1d6}
 .hd{font-size:12px;font-weight:700;letter-spacing:.6px}
-.tip{position:absolute;pointer-events:none;background:rgba(20,22,26,.95);border:1px solid rgba(255,255,255,.15);
+.tip{position:absolute;pointer-events:none;background:rgba(28,28,30,.96);border:1px solid rgba(255,255,255,.15);
   padding:6px 9px;border-radius:8px;font-size:12px;display:none;white-space:nowrap}
 #bar{display:none;align-items:center;gap:10px;padding:2px 4px 6px}
-#bar button,#bar select{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.2);color:#e8eaed;
+#bar button,#bar select{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.2);color:#f5f5f7;
   border-radius:8px;padding:5px 12px;font-size:13px;cursor:pointer}
 #bar button:hover{background:rgba(255,255,255,.16)}
 #clock{font-size:20px;font-weight:800;min-width:56px}
-#slider{flex:1;accent-color:#26a69a}
+#slider{flex:1;accent-color:#30d158}
 </style></head><body>
 <div id="bar"><button id="play">▶ Replay the day</button><div id="clock"></div>
 <input id="slider" type="range" min="0" value="0">
@@ -90,14 +90,14 @@ svg{width:100%;height:__H__px;display:block;overflow:visible}
 <div id="wrap" style="position:relative">
 <svg id="r" viewBox="0 0 1000 __H__">
 <defs>
- <linearGradient id="gOut" x1="0" x2="1"><stop offset="0" stop-color="#ef5350" stop-opacity=".55"/>
-   <stop offset="1" stop-color="#ef5350" stop-opacity=".18"/></linearGradient>
- <linearGradient id="gIn" x1="0" x2="1"><stop offset="0" stop-color="#26a69a" stop-opacity=".18"/>
-   <stop offset="1" stop-color="#26a69a" stop-opacity=".6"/></linearGradient>
+ <linearGradient id="gOut" x1="0" x2="1"><stop offset="0" stop-color="#ff453a" stop-opacity=".55"/>
+   <stop offset="1" stop-color="#ff453a" stop-opacity=".18"/></linearGradient>
+ <linearGradient id="gIn" x1="0" x2="1"><stop offset="0" stop-color="#30d158" stop-opacity=".18"/>
+   <stop offset="1" stop-color="#30d158" stop-opacity=".6"/></linearGradient>
  <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.6" result="b"/>
    <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
- <radialGradient id="gCore"><stop offset="0" stop-color="#42a5f5" stop-opacity=".55"/>
-   <stop offset="1" stop-color="#42a5f5" stop-opacity="0"/></radialGradient>
+ <radialGradient id="gCore"><stop offset="0" stop-color="#0a84ff" stop-opacity=".55"/>
+   <stop offset="1" stop-color="#0a84ff" stop-opacity="0"/></radialGradient>
 </defs>
 <g id="streams"></g><g id="drops" filter="url(#glow)"></g><g id="nodes"></g>
 </svg><div class="tip" id="tip"></div></div>
@@ -158,10 +158,10 @@ function draw(F, label) {
         tip.style.left = (ev.clientX - r.left + 12) + "px"; tip.style.top = (ev.clientY - r.top + 40) + "px";
       });
       p.addEventListener("mouseleave", () => tip.style.display = "none");
-      el("rect", {x: left ? XL : XR, y: ym - h / 2, width: NODE, height: h, rx: 2, fill: left ? "#ef5350" : "#26a69a"}, gN);
+      el("rect", {x: left ? XL : XR, y: ym - h / 2, width: NODE, height: h, rx: 2, fill: left ? "#ff453a" : "#30d158"}, gN);
       const tx = left ? XL - 10 : XR + NODE + 10, anchor = left ? "end" : "start";
       el("text", {x: tx, y: ym - 1, "text-anchor": anchor, class: "lbl"}, gN).textContent = name;
-      el("text", {x: tx, y: ym + 14, "text-anchor": anchor, class: "amt", fill: left ? "#ff8a87" : "#4dd0c4"}, gN)
+      el("text", {x: tx, y: ym + 14, "text-anchor": anchor, class: "amt", fill: left ? "#ff6961" : "#4be07a"}, gN)
         .textContent = (left ? "−" : "+") + fmt(v);
       streams.push({p, len: p.getTotalLength(), h, v, left, r: rec, name});
       y += slot + GAP; cy += h;
@@ -170,14 +170,14 @@ function draw(F, label) {
   side(F.outs, true); side(F.ins, false);
   const coreH = Math.max(sO, sI) * k + 30;
   el("ellipse", {cx: XC, cy: H / 2, rx: 70, ry: Math.max(60, coreH / 2 + 10), fill: "url(#gCore)"}, gN);
-  el("rect", {x: XC - 14, y: H / 2 - coreH / 2, width: 28, height: coreH, rx: 14, fill: "#1e2a38",
-    stroke: "#42a5f5", "stroke-width": 1.5}, gN);
+  el("rect", {x: XC - 14, y: H / 2 - coreH / 2, width: 28, height: coreH, rx: 14, fill: "#1c1c1e",
+    stroke: "#0a84ff", "stroke-width": 1.5}, gN);
   el("text", {x: XC, y: 18, "text-anchor": "middle", class: "cl"}, gN).textContent = "MARKET";
   el("text", {x: XC, y: H - 8, "text-anchor": "middle", class: "cs"}, gN).textContent = "Net " +
     (F.net >= 0 ? "+" : "−") + fmt(Math.abs(F.net)) + (F.net >= 0 ? " flowing in" : " flowing out") +
     (label ? " by " + label : "");
-  el("text", {x: 6, y: 18, class: "hd", fill: "#ff8a87"}, gN).textContent = W < 560 ? "⬇ LEAVING" : "⬇ MONEY LEAVING";
-  el("text", {x: W - 6, y: 18, "text-anchor": "end", class: "hd", fill: "#4dd0c4"}, gN).textContent =
+  el("text", {x: 6, y: 18, class: "hd", fill: "#ff6961"}, gN).textContent = W < 560 ? "⬇ LEAVING" : "⬇ MONEY LEAVING";
+  el("text", {x: W - 6, y: 18, "text-anchor": "end", class: "hd", fill: "#4be07a"}, gN).textContent =
     W < 560 ? "ARRIVING ⬆" : "MONEY ARRIVING ⬆";
   if (mode === "still") el("text", {x: XC, y: 36, "text-anchor": "middle", class: "cs"}, gN).textContent =
     D.note || "⏸ Market closed · flows live 9:15–15:30";
@@ -190,7 +190,7 @@ function draw(F, label) {
     const speed = 0.0004 + 0.0058 * Math.sqrt(Math.max(0, s.r || 0) / maxR);   // the last 30 minutes set the pace
     for (let i = 0; i < n; i++) {
       const key = (s.left ? "o:" : "i:") + s.name + ":" + i;
-      const c = el("circle", {r: 1.4 + Math.random() * Math.min(2.6, s.h / 10), fill: s.left ? "#ffb3b1" : "#a7f3ea"}, gD);
+      const c = el("circle", {r: 1.4 + Math.random() * Math.min(2.6, s.h / 10), fill: s.left ? "#ffaaa4" : "#a8f0bb"}, gD);
       const d = {s, c, key, t: keep[key] !== undefined ? keep[key] : 0.06 + Math.random() * 0.88,
                  off: (Math.random() - .5) * s.h * .8, speed: speed * (.75 + Math.random() * .5)};
       drops.push(d); place(d);

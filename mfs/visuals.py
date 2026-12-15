@@ -47,11 +47,11 @@ def sector_race_frames(indicators: dict[str, pd.DataFrame], sector_of, day=None)
 
 # ---------------------------------------------------------------- shared look
 _BASE_CSS = """
-html,body{margin:0;background:transparent;color:#e8eaed;font-family:"Source Sans Pro",system-ui,sans-serif;
+html,body{margin:0;background:transparent;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Inter,"Segoe UI",Roboto,sans-serif;
   overflow:hidden}
-.tip{position:absolute;pointer-events:none;background:rgba(18,20,24,.96);border:1px solid rgba(255,255,255,.15);
+.tip{position:absolute;pointer-events:none;background:rgba(28,28,30,.96);border:1px solid rgba(255,255,255,.15);
   padding:7px 10px;border-radius:8px;font-size:12px;line-height:1.45;display:none;white-space:nowrap;z-index:5}
-.btn{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);color:#e8eaed;border-radius:8px;
+.btn{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18);color:#f5f5f7;border-radius:8px;
   padding:5px 12px;font-size:13px;cursor:pointer}
 .btn:hover{background:rgba(255,255,255,.16)}
 """
@@ -62,7 +62,7 @@ _RACE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>__CSS__
 #top{display:flex;align-items:center;gap:10px;padding:4px 2px 8px}
 #clock{font-size:26px;font-weight:800;min-width:78px}
 #net{font-size:13px;opacity:.85}
-#slider{flex:1;accent-color:#26a69a}
+#slider{flex:1;accent-color:#30d158}
 #stage{position:relative;height:__H__px}
 .row{position:absolute;left:0;right:0;height:30px;transition:transform .45s ease}
 .name{position:absolute;top:6px;font-size:13px;font-weight:700;white-space:nowrap}
@@ -103,14 +103,14 @@ function draw(i) {
     r.style.transform = `translateY(${k * 33}px)`;
     const bar = r.querySelector(".bar"), val = r.querySelector(".val"), nm = r.querySelector(".name");
     bar.style.width = w + "px"; bar.style.left = (v >= 0 ? mid : mid - w) + "px";
-    bar.style.background = v >= 0 ? "linear-gradient(90deg,#1f8f84,#2bc2b2)" : "linear-gradient(270deg,#c8423f,#ff6b67)";
-    val.textContent = fmt(v); val.style.color = v >= 0 ? "#4dd0c4" : "#ff8a87";
+    bar.style.background = v >= 0 ? "linear-gradient(90deg,#248a3d,#34c759)" : "linear-gradient(270deg,#d7382f,#ff5f55)";
+    val.textContent = fmt(v); val.style.color = v >= 0 ? "#4be07a" : "#ff6961";
     val.style.left = (v >= 0 ? mid + w + 6 : Math.max(LABEL, mid - w - 6 - val.offsetWidth)) + "px";
     nm.style.left = "0px"; nm.style.width = (LABEL - 8) + "px"; nm.style.textAlign = "right";
   });
   stage.style.height = (order.length * 33 + 4) + "px";
   clock.textContent = D.times[i]; slider.value = i;
-  netEl.innerHTML = "Market net <b style='color:" + (net >= 0 ? "#4dd0c4" : "#ff8a87") + "'>" + fmt(net) + "</b>";
+  netEl.innerHTML = "Market net <b style='color:" + (net >= 0 ? "#4be07a" : "#ff6961") + "'>" + fmt(net) + "</b>";
 }
 let i = 0, playing = N > 1, timer = null;
 function step() { if (!playing) return; if (i < N - 1) { i++; draw(i); timer = setTimeout(step, +speedSel.value); }
@@ -133,14 +133,14 @@ def sector_race_html(frames: dict, height: int = 380) -> str:
 # ---------------------------------------------------------------- 📟 ticker tape
 _TICKER = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>__CSS__
 .tape{overflow:hidden;white-space:nowrap;border-radius:10px;border:1px solid rgba(255,255,255,.1);
-  background:linear-gradient(90deg,rgba(10,14,18,.9),rgba(22,28,34,.9));height:38px;position:relative}
+  background:linear-gradient(90deg,rgba(0,0,0,.85),rgba(28,28,30,.92));height:38px;position:relative}
 .tape:before,.tape:after{content:"";position:absolute;top:0;bottom:0;width:40px;z-index:2}
-.tape:before{left:0;background:linear-gradient(90deg,rgba(14,17,22,1),rgba(14,17,22,0))}
-.tape:after{right:0;background:linear-gradient(270deg,rgba(14,17,22,1),rgba(14,17,22,0))}
+.tape:before{left:0;background:linear-gradient(90deg,rgba(0,0,0,1),rgba(0,0,0,0))}
+.tape:after{right:0;background:linear-gradient(270deg,rgba(0,0,0,1),rgba(0,0,0,0))}
 .move{display:inline-block;padding-left:100%;animation:scroll __SEC__s linear infinite}
 .tape:hover .move{animation-play-state:paused}
 .it{display:inline-block;margin-right:34px;font-size:14px;line-height:38px}
-.b{color:#4dd0c4}.s{color:#ff8a87}.n{color:#cfd3d8}
+.b{color:#4be07a}.s{color:#ff6961}.n{color:#d1d1d6}
 @keyframes scroll{from{transform:translateX(0)}to{transform:translateX(-100%)}}
 </style></head><body><div class="tape"><div class="move" id="m"></div></div>
 <script>

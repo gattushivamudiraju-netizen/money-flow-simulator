@@ -14,6 +14,8 @@ Data comes from Yahoo Finance (free, no key, quotes may be delayed), or from Ups
 | **Stock deep dive** | A candlestick chart with VWAP, order-block zones, big buy/sell markers, volume, and cumulative money flow. Includes tables of order blocks and big prints. |
 | **Replay & backtest** | Steps through any loaded session bar by bar (play, pause, step) with no look-ahead. Backtests an order-block retest strategy on one stock or the whole watchlist, with win rate, R multiples, profit factor and an equity curve. |
 
+**Look and feel:** an Apple-style dark theme that fits phones, tablets and computers. Switch pages with the bar at the top of the screen. In market hours prices update every second without reloading, glow softly and flash green or red when they change, and the page switches itself to live at 9:15.
+
 ## What the signals mean
 
 - **Money flow**: rupee turnover × close location value. A bar closing at its high counts fully as buying, and one closing at its low counts fully as selling.

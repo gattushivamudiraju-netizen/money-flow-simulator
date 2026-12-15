@@ -32,14 +32,15 @@ from mfs.visuals import sector_race_frames, sector_race_html, ticker_html, ticke
 from mfs.calls import (ENTRY_STATES, can_reach, compare_targets, day_range, entry_state, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
                        backtest_calls, backtest_stats, build_calls, scorecard)
 from mfs.news import NewsFeed, age_text
+from mfs.theme import APP_CSS, fit_figure, is_mobile, register_plotly
 
 config.load_env()
-st.set_page_config(page_title="Money Flow Simulator", page_icon="📈", layout="wide")
-# Keep the screen still while it refreshes: no dimming of the old content, no "running" badge in the corner.
-st.markdown("""<style>
-[data-stale="true"], [data-stale="true"] * {opacity: 1 !important; transition: none !important;}
-[data-testid="stStatusWidget"] {visibility: hidden !important;}
-</style>""", unsafe_allow_html=True)
+st.set_page_config(page_title="Money Flow Simulator", page_icon="📈", layout="wide",
+                   initial_sidebar_state="auto")
+# Apple-style look. It also keeps the screen still while it refreshes: no dimming, no "running" badge.
+st.markdown(APP_CSS, unsafe_allow_html=True)
+register_plotly()
+MOBILE = is_mobile()
 
 # On Streamlit Community Cloud the token lives in the app's Secrets, not in .env.
 try:
@@ -49,17 +50,19 @@ try:
 except Exception:  # no secrets file when running locally
     pass
 
-GREEN, RED, GOLD, GREY = "#26a69a", "#ef5350", "#f5b041", "#9e9e9e"
+GREEN, RED, GOLD, GREY = "#30d158", "#ff453a", "#ffd60a", "#9e9e9e"
 IST = "Asia/Kolkata"
 OHLCV = ["open", "high", "low", "close", "volume"]
 
 
 # ---------------------------------------------------------------- helpers
 def show_fig(fig, key: str | None = None) -> None:
+    fig = fit_figure(fig, MOBILE)
+    cfg = {"displaylogo": False, "displayModeBar": not MOBILE, "scrollZoom": False, "responsive": True}
     try:
-        st.plotly_chart(fig, width="stretch", key=key)
+        st.plotly_chart(fig, width="stretch", key=key, config=cfg)
     except Exception:
-        st.plotly_chart(fig, use_container_width=True, key=key)
+        st.plotly_chart(fig, use_container_width=True, key=key, config=cfg)
 
 
 def show_html(page: str, height: int) -> None:
@@ -126,7 +129,7 @@ def load(symbols, interval, period) -> dict[str, pd.DataFrame]:
             st.warning(f"{note}.{hint}")
         return data
     except Exception as exc:  # network down, bad key, etc.
-        st.error(f"Could not load data from {provider.name}: {exc}")
+        st.caption(f"⚠️ Couldn't load data from {provider.name} just now ({exc}). This page tries again by itself.")
         return {}
 
 
@@ -161,8 +164,8 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
     if signals is not None and not signals.empty:
         sig = signals[signals["time"].isin(ind.index)]
         pad = (ind["high"].max() - ind["low"].min()) * 0.025 or 0.5
-        for side, color, symbol, pos in [("BUY", "#00e676", "triangle-up", "bottom center"),
-                                         ("SELL", "#ff1744", "triangle-down", "top center")]:
+        for side, color, symbol, pos in [("BUY", "#30d158", "triangle-up", "bottom center"),
+                                         ("SELL", "#ff453a", "triangle-down", "top center")]:
             s = sig[sig["side"] == side]
             if s.empty:
                 continue
@@ -187,10 +190,10 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
         if not shown_sig.empty:
             p = shown_sig.iloc[-1]
             x0 = naive(p["time"])
-            for level, label, color, dash in [(p["target2"], "T2", "#00e676", "dot"),
-                                              (p["target1"], "T1", "#69f0ae", "dot"),
+            for level, label, color, dash in [(p["target2"], "T2", "#30d158", "dot"),
+                                              (p["target1"], "T1", "#7ee89a", "dot"),
                                               (p["entry"], "Entry", "#ffffff", "dash"),
-                                              (p["stop"], "SL", "#ff5252", "dash")]:
+                                              (p["stop"], "SL", "#ff453a", "dash")]:
                 fig.add_shape(type="line", x0=x0, x1=x_last, y0=level, y1=level, row=1, col=1,
                               line=dict(color=color, width=1.4, dash=dash))
                 fig.add_annotation(x=x_last, y=level, text=f"{label} ₹{level:,.2f}", showarrow=False,
@@ -201,7 +204,7 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
         x1 = naive(b.invalidated_at) if b.invalidated_at is not None else x_last
         if x1 < x_first:
             continue
-        base = (38, 166, 154) if b.kind == "bullish" else (239, 83, 80)
+        base = (48, 209, 88) if b.kind == "bullish" else (255, 69, 58)
         alpha = 0.10 if b.status == "invalidated" else (0.18 if b.status == "mitigated" else 0.30)
         fig.add_shape(type="rect", x0=x0, x1=x1, y0=b.bottom, y1=b.top, layer="below",
                       fillcolor=f"rgba({base[0]},{base[1]},{base[2]},{alpha})",
@@ -232,7 +235,28 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
 
 # ---------------------------------------------------------------- sidebar
 st.sidebar.title("📈 Money Flow Simulator")
-mode = st.sidebar.radio("Mode", ["Live money flow", "📋 Trade calls", "Stock deep dive", "Replay & backtest"])
+# Page switcher at the top of the screen (iOS-style segmented control), so phones don't need the side menu.
+PAGES = {"🌊 Live flow": "Live money flow", "📋 Trade calls": "📋 Trade calls",
+         "🔍 Deep dive": "Stock deep dive", "🎬 Replay": "Replay & backtest"}
+_NAV0 = next(iter(PAGES))
+
+
+def _keep_page() -> None:
+    """Tapping the page you're already on would unselect it; keep it selected instead."""
+    if st.session_state.get("mode_nav") not in PAGES:
+        st.session_state["mode_nav"] = st.session_state.get("_mode_last", _NAV0)
+
+
+if st.session_state.get("mode_nav") not in PAGES:
+    st.session_state["mode_nav"] = st.session_state.get("_mode_last", _NAV0)
+if hasattr(st, "segmented_control"):
+    _nav = st.segmented_control("Page", list(PAGES), key="mode_nav", on_change=_keep_page,
+                                label_visibility="collapsed")
+else:                                    # older Streamlit: a row of radio buttons does the same job
+    _nav = st.radio("Page", list(PAGES), key="mode_nav", horizontal=True, label_visibility="collapsed")
+_nav = _nav if _nav in PAGES else st.session_state.get("_mode_last", _NAV0)
+st.session_state["_mode_last"] = _nav
+mode = PAGES[_nav]
 interval = st.sidebar.selectbox("Bar interval", ["1m", "5m", "15m"], index=1)
 period_raw = st.sidebar.selectbox("History to load", ["1d", "5d", "1mo"], index=1)
 period = clamp_period(interval, period_raw)
@@ -290,7 +314,7 @@ def get_feed() -> LiveFeed | None:
 
 
 live_feed = get_feed()
-LIVE_EVERY = 2 if (live_feed is not None and live_feed.is_live) else None      # seconds between live price updates
+LIVE_EVERY = 1 if (live_feed is not None and live_feed.is_live) else None      # seconds between live price updates
 
 
 def live_prices() -> dict[str, dict]:
@@ -377,7 +401,7 @@ def data_caption(data: dict[str, pd.DataFrame]) -> None:
     today = pd.Timestamp.now(tz=IST).date()
     note = "" if last_ts.date() == today else "  ·  market closed, showing the last session"
     st.caption(f"Data as of {last_ts:%a %d %b %Y, %H:%M} IST · {provider.name}{note}"
-               f" · refreshed {datetime.now():%H:%M:%S}")
+               f" · refreshed {pd.Timestamp.now(tz=IST):%H:%M:%S} IST")
 
 
 def heatmap(tbl: pd.DataFrame) -> go.Figure:
@@ -411,7 +435,7 @@ def heatmap(tbl: pd.DataFrame) -> go.Figure:
         text=texts, customdata=hovers,
         texttemplate="<b>%{label}</b><br>%{text}",
         hovertemplate="<b>%{label}</b><br>%{customdata}<extra></extra>",
-        marker=dict(colors=colors, colorscale=[[0, RED], [0.5, "#424242"], [1, GREEN]], cmin=-100, cmax=100,
+        marker=dict(colors=colors, colorscale=[[0, RED], [0.5, "#2c2c2e"], [1, GREEN]], cmin=-100, cmax=100,
                     cmid=0, showscale=True, colorbar=dict(title="Score")),
     ))
     fig.update_layout(height=520, margin=dict(l=0, r=0, t=30, b=0),
@@ -422,29 +446,29 @@ def heatmap(tbl: pd.DataFrame) -> go.Figure:
 FLOW_CSS = """
 <style>
 .fl-mood{border-radius:16px;padding:16px 18px;margin:6px 0 12px;border:1px solid rgba(255,255,255,.1)}
-.fl-mood.in{background:linear-gradient(135deg,rgba(38,166,154,.22),rgba(38,166,154,.05))}
-.fl-mood.out{background:linear-gradient(135deg,rgba(239,83,80,.22),rgba(239,83,80,.05))}
+.fl-mood.in{background:linear-gradient(135deg,rgba(48,209,88,.22),rgba(48,209,88,.05))}
+.fl-mood.out{background:linear-gradient(135deg,rgba(255,69,58,.22),rgba(255,69,58,.05))}
 .fl-mood-top{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap}
 .fl-mood-k{font-weight:700;font-size:.95rem;opacity:.9}
 .fl-mood-v{font-size:2.1rem;font-weight:800;line-height:1.15}
 .fl-mood-side{text-align:right;font-size:.9rem;opacity:.85;line-height:1.5}
-.fl-split{height:10px;border-radius:6px;background:rgba(239,83,80,.65);overflow:hidden;margin-top:12px}
-.fl-split div{height:100%;background:#26a69a}
+.fl-split{height:10px;border-radius:6px;background:rgba(255,69,58,.65);overflow:hidden;margin-top:12px}
+.fl-split div{height:100%;background:#30d158}
 .fl-mood-foot{font-size:.82rem;opacity:.75;margin-top:6px}
 .fl-head{font-weight:800;padding:8px 12px;border-radius:10px;margin-bottom:6px}
-.fl-head.in{background:rgba(38,166,154,.15);color:#4dd0c4}.fl-head.out{background:rgba(239,83,80,.14);color:#ff7b78}
+.fl-head.in{background:rgba(48,209,88,.15);color:#4be07a}.fl-head.out{background:rgba(255,69,58,.14);color:#ff6961}
 .fl-row{padding:9px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.06);
   background:rgba(255,255,255,.025);margin-bottom:6px}
 .fl-top{display:flex;align-items:baseline;gap:8px}
 .fl-sym{font-weight:800}.fl-sec{font-size:.72rem;opacity:.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fl-top .fl-val{margin-left:auto}
 .fl-track{height:7px;border-radius:5px;background:rgba(255,255,255,.06);overflow:hidden;margin-top:6px}
-.fl-fill{height:100%;border-radius:5px}.fl-fill.in{background:#26a69a}.fl-fill.out{background:#ef5350}
+.fl-fill{height:100%;border-radius:5px}.fl-fill.in{background:#30d158}.fl-fill.out{background:#ff453a}
 .fl-meta{font-size:.74rem;opacity:.8;margin-top:4px;line-height:1.35}
 .fl-sig{margin-left:4px;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.07)}
 .fl-val{font-weight:800;white-space:nowrap;flex:none}
 .fl-empty{opacity:.6;font-size:.85rem;padding:8px}
-.fl-ok{font-size:.72rem;color:#7fe3d8}
+.fl-ok{font-size:.72rem;color:#7ee89a}
 .fl-plan{border-color:rgba(255,255,255,.14);background:rgba(255,255,255,.04)}
 .mf-stat small{font-size:.75rem;opacity:.85;font-weight:600}
 </style>
@@ -571,7 +595,7 @@ def live_page() -> None:
                "▲▼ = latest signal. Hover a tile for details.")
 
     def watch_section() -> None:
-        """Redraws every 2 seconds while live prices stream (the river and heatmap above stay put)."""
+        """Redraws every second while live prices stream (the river and heatmap above stay put)."""
         now_w = pd.Timestamp.now(tz=IST)
         tbl_ = apply_live(tbl, live_prices(), now_w)
         live_lbl = '<span class="live-dot"></span>LIVE' if LIVE_EVERY else "Now"
@@ -603,7 +627,7 @@ def live_page() -> None:
                         res = str(r.get("plan_status") or "")
                         banner = f'<div class="mf-state">{e(STATUS_ICON.get(res, ""))} trade {e(res)}</div>'
                     plan_html = f"""{banner}
-      <div class="mf-price"><span class="lbl">{live_lbl}</span><span class="ltp{" tick-" + r["flash"] if r.get("flash") else ""}">₹{r['price']:,.2f}</span>
+      <div class="mf-price"><span class="lbl">{live_lbl}</span><span class="ltp{" live" if LIVE_EVERY else ""}{" tick-" + r["flash"] if r.get("flash") else ""}">₹{r['price']:,.2f}</span>
         <span class="{'mf-pos' if (mv is not None and not pd.isna(mv) and mv >= 0) else 'mf-neg'}">{r['price'] - r['plan_entry']:+,.2f} vs entry{mv_txt}</span></div>
       <div class="mf-levels">
         <div class="mf-lv sl"><div class="k">🛑 SL (exit)</div><div class="v">₹{r['plan_stop']:,.2f}</div></div>
@@ -617,7 +641,7 @@ def live_page() -> None:
       <div class="fl-top"><span class="fl-sym">{e(r['symbol'])}</span><span class="fl-sec">{e(r['sector'])}</span>
         <span class="fl-val {'mf-pos' if buying else 'mf-neg'}">score {r['score']:+.0f}</span></div>
       <div class="fl-track"><div class="fl-fill {'in' if buying else 'out'}" style="width:{w:.0f}%"></div></div>
-      <div class="fl-meta">₹{r['price']:,.2f} · <span class="{chg_cls}">{r['change_pct']:+.2f}%</span> ·
+      <div class="fl-meta"><span class="ltp-sm{" live" if LIVE_EVERY else ""}{" tick-" + r["flash"] if r.get("flash") else ""}">₹{r['price']:,.2f}</span> · <span class="{chg_cls}">{r['change_pct']:+.2f}%</span> ·
         flow <span class="{flow_cls}">{fmt_cr(r['net_flow_cr'])}</span> · vol {r['rvol']:.1f}x ·
         moves ~₹{r['day_rng']:,.1f}/day {sig_html}</div>{plan_html}
     </div>""")
@@ -660,7 +684,7 @@ def live_page() -> None:
     # ---- today's signals
     st.subheader(f"🔔 Signals today ({nb + ns})")
     st.caption("For entry, stop-loss and targets as cards, and calls you can still enter, open "
-               "**📋 Trade calls** in the sidebar.")
+               "**📋 Trade calls** at the top.")
     b_col, s_col = st.columns(2)
     for col, side, icon in [(b_col, "BUY", "🟢"), (s_col, "SELL", "🔴")]:
         with col:
@@ -765,7 +789,7 @@ def deep_dive_page() -> None:
         live_feed.ensure({sym: nse_key_map()[sym]})          # stream this stock too, even outside the watchlist
 
     def _live_body() -> None:
-        """Price, chart and signals: redrawn every 2 seconds while live prices stream."""
+        """Price, chart and signals: redrawn every second while live prices stream."""
         data = load([sym], interval, period)
         df = data.get(sym)
         if df is not None and not df.empty and live_feed is not None and LIVE_EVERY:
@@ -778,6 +802,15 @@ def deep_dive_page() -> None:
         blocks = obs_for(ind)
         s = summarize(sym, ind, sector_of(sym))
         data_caption(data)
+        lp_ = live_prices().get(sym) if LIVE_EVERY else None
+        if lp_ and lp_.get("ltp"):                       # big glowing live price while the market is open
+            chg_ = lp_.get("chg_pct")
+            chg_html = "" if chg_ is None else (
+                f'<span class="{"mf-pos" if chg_ >= 0 else "mf-neg"}">{chg_:+.2f}%</span>')
+            fl_ = flash_of(sym)
+            st.markdown(f'<div class="ap-hero"><span class="lbl"><span class="live-dot"></span>LIVE</span>'
+                        f'<span class="ltp live{" tick-" + fl_ if fl_ else ""}">₹{lp_["ltp"]:,.2f}</span>'
+                        f'{chg_html}</div>', unsafe_allow_html=True)
 
         m = st.columns(3) + st.columns(3)
         m[0].metric("Price", f"₹{s['price']:,.2f}", f"{s['change_pct']:+.2f}%")
@@ -1056,7 +1089,7 @@ def calls_page() -> None:
         c_, now_ = current_calls()
         calls_today(analysed, data, c_, news, news_err, show_news, now_)
 
-    # these two parts redraw every 2 seconds while live prices stream; the rest of the page stays put
+    # these two parts redraw every second while live prices stream; the rest of the page stays put
     with tab_ready:
         st.fragment(run_every=LIVE_EVERY)(guard("Ready to enter")(_ready_live))()
     with tab_today:
@@ -1071,28 +1104,28 @@ CARD_CSS = """
 .mf-stat{flex:1 1 120px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);
   border-radius:12px;padding:10px 14px}
 .mf-stat .k{font-size:.78rem;opacity:.7}.mf-stat .v{font-size:1.45rem;font-weight:700;margin-top:2px}
-.mf-pos{color:#26a69a}.mf-neg{color:#ef5350}
+.mf-pos{color:#30d158}.mf-neg{color:#ff453a}
 .mf-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .mf-side{font-weight:800;font-size:.8rem;padding:3px 10px;border-radius:999px;letter-spacing:.5px}
-.mf-buy{background:rgba(38,166,154,.18);color:#4dd0c4;border:1px solid rgba(38,166,154,.5)}
-.mf-sell{background:rgba(239,83,80,.16);color:#ff7b78;border:1px solid rgba(239,83,80,.5)}
+.mf-buy{background:rgba(48,209,88,.18);color:#4be07a;border:1px solid rgba(48,209,88,.5)}
+.mf-sell{background:rgba(255,69,58,.16);color:#ff6961;border:1px solid rgba(255,69,58,.5)}
 .mf-sym{font-size:1.35rem;font-weight:800}
 .mf-time{opacity:.65;font-size:.85rem}
 .mf-badge{margin-left:auto;font-size:.8rem;font-weight:700;padding:3px 10px;border-radius:8px;
   background:rgba(255,255,255,.07)}
-.mf-b-win{background:rgba(38,166,154,.2);color:#4dd0c4}.mf-b-loss{background:rgba(239,83,80,.2);color:#ff7b78}
-.mf-b-open{background:rgba(66,165,245,.18);color:#7cc0ff}
+.mf-b-win{background:rgba(48,209,88,.2);color:#4be07a}.mf-b-loss{background:rgba(255,69,58,.2);color:#ff6961}
+.mf-b-open{background:rgba(10,132,255,.18);color:#64d2ff}
 .mf-bar{position:relative;height:8px;border-radius:6px;margin:16px 4px 6px;
-  background:linear-gradient(90deg,rgba(239,83,80,.55) 0%,rgba(239,83,80,.25) 33.3%,
-  rgba(38,166,154,.25) 33.3%,rgba(38,166,154,.6) 100%)}
+  background:linear-gradient(90deg,rgba(255,69,58,.55) 0%,rgba(255,69,58,.25) 33.3%,
+  rgba(48,209,88,.25) 33.3%,rgba(48,209,88,.6) 100%)}
 .mf-tick{position:absolute;top:-4px;width:2px;height:16px;background:rgba(255,255,255,.55)}
 .mf-now{position:absolute;top:-6px;width:20px;height:20px;margin-left:-10px;border-radius:50%;
-  background:#fff;border:3px solid #42a5f5;box-shadow:0 0 0 3px rgba(66,165,245,.25)}
+  background:#fff;border:3px solid #0a84ff;box-shadow:0 0 0 3px rgba(10,132,255,.25)}
 .mf-levels{display:grid;grid-template-columns:repeat(auto-fit,minmax(78px,1fr));gap:6px;margin-top:10px}
 .mf-lv{border-radius:10px;padding:6px 4px;background:rgba(255,255,255,.04);text-align:center;min-width:0}
 .mf-lv .k{font-size:.72rem;opacity:.75;white-space:nowrap}.mf-lv .v{font-weight:700;font-size:.92rem;white-space:nowrap}
-.mf-lv.sl{border:1px solid rgba(239,83,80,.45)}.mf-lv.en{border:1px solid rgba(255,255,255,.35)}
-.mf-lv.t{border:1px solid rgba(38,166,154,.45)}
+.mf-lv.sl{border:1px solid rgba(255,69,58,.45)}.mf-lv.en{border:1px solid rgba(255,255,255,.35)}
+.mf-lv.t{border:1px solid rgba(48,209,88,.45)}
 .mf-meta{font-size:.82rem;opacity:.8;margin-top:8px}
 .mf-why{font-size:.82rem;opacity:.75;margin-top:4px}
 .mf-news{font-size:.84rem;margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.035)}
@@ -1101,18 +1134,18 @@ CARD_CSS = """
 .mf-price .lbl{font-size:.75rem;opacity:.65;text-transform:uppercase;letter-spacing:.6px}
 .mf-price .ltp{font-size:1.35rem;font-weight:800;border-radius:6px;padding:0 4px;margin-left:-4px}
 .tick-up{animation:tkUp 1.6s ease-out}.tick-down{animation:tkDn 1.6s ease-out}
-@keyframes tkUp{0%{background:rgba(38,166,154,.6);color:#fff}100%{background:transparent}}
-@keyframes tkDn{0%{background:rgba(239,83,80,.6);color:#fff}100%{background:transparent}}
-.live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#2bd67b;margin-right:5px;
-  vertical-align:middle;box-shadow:0 0 0 0 rgba(43,214,123,.7);animation:lvPulse 1.6s infinite}
-@keyframes lvPulse{0%{box-shadow:0 0 0 0 rgba(43,214,123,.6)}70%{box-shadow:0 0 0 7px rgba(43,214,123,0)}100%{box-shadow:0 0 0 0 rgba(43,214,123,0)}}
+@keyframes tkUp{0%{background:rgba(48,209,88,.6);color:#fff}100%{background:transparent}}
+@keyframes tkDn{0%{background:rgba(255,69,58,.6);color:#fff}100%{background:transparent}}
+.live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#30d158;margin-right:5px;
+  vertical-align:middle;box-shadow:0 0 0 0 rgba(48,209,88,.7);animation:lvPulse 1.6s infinite}
+@keyframes lvPulse{0%{box-shadow:0 0 0 0 rgba(48,209,88,.6)}70%{box-shadow:0 0 0 7px rgba(48,209,88,0)}100%{box-shadow:0 0 0 0 rgba(48,209,88,0)}}
 .mf-price span:last-child{font-size:.85rem;font-weight:600}
 .mf-ready{margin-top:10px;padding:8px 12px;border-radius:10px;font-weight:800;font-size:.9rem;
-  background:rgba(38,166,154,.22);border:1px solid rgba(38,166,154,.7);color:#7fe3d8;
+  background:rgba(48,209,88,.22);border:1px solid rgba(48,209,88,.7);color:#7ee89a;
   animation:mfpulse 2s ease-in-out infinite}
-@keyframes mfpulse{0%,100%{box-shadow:0 0 0 0 rgba(38,166,154,.0)}50%{box-shadow:0 0 0 4px rgba(38,166,154,.25)}}
+@keyframes mfpulse{0%,100%{box-shadow:0 0 0 0 rgba(48,209,88,.0)}50%{box-shadow:0 0 0 4px rgba(48,209,88,.25)}}
 .mf-state{margin-top:10px;padding:6px 12px;border-radius:10px;font-size:.85rem;font-weight:600;
-  background:rgba(255,193,7,.12);border:1px solid rgba(255,193,7,.4);color:#ffd666}
+  background:rgba(255,159,10,.12);border:1px solid rgba(255,159,10,.4);color:#ffb340}
 </style>
 """
 
@@ -1155,7 +1188,7 @@ def call_card_html(c, last_price, now, flash: str = "") -> str:
     mv_txt = "" if mv is None or pd.isna(mv) else f" · {mv:+.1f}R {'in favour' if mv >= 0 else 'against'}"
     good = (mv is not None and not pd.isna(mv) and mv >= 0)
     live_lbl = '<span class="live-dot"></span>LIVE' if LIVE_EVERY else "Now"
-    price_row = (f'<div class="mf-price"><span class="lbl">{live_lbl}</span><span class="ltp{" tick-" + flash if flash else ""}">₹{ltp:,.2f}</span>'
+    price_row = (f'<div class="mf-price"><span class="lbl">{live_lbl}</span><span class="ltp{" live" if LIVE_EVERY else ""}{" tick-" + flash if flash else ""}">₹{ltp:,.2f}</span>'
                  f'<span class="{"mf-pos" if good else "mf-neg"}">{diff:+,.2f} vs entry{mv_txt}</span></div>')
     state = c.get("entry_state") or ""
     banner = ""
@@ -1370,10 +1403,10 @@ def target_comparison(analysed, max_px, strong_only, side) -> None:
 .cmp tr th:first-child{text-align:left;font-weight:600;opacity:.85}
 .cmp thead th{font-weight:800;vertical-align:bottom}
 .cmp small{opacity:.6;font-weight:500}
-.cmp .cur{background:rgba(66,165,245,.09)}
-.cmp td.best{color:#4dd0c4;font-weight:800}
+.cmp .cur{background:rgba(10,132,255,.09)}
+.cmp td.best{color:#4be07a;font-weight:800}
 .cmp .tag{display:inline-block;margin-top:4px;font-size:.68rem;padding:1px 7px;border-radius:6px;
-  background:rgba(66,165,245,.25);color:#9fd0ff}
+  background:rgba(10,132,255,.25);color:#64d2ff}
 .cmpwrap{overflow-x:auto;border:1px solid rgba(255,255,255,.08);border-radius:12px;padding:4px 6px}
 </style>""" + f'<div class="cmpwrap"><table class="cmp"><thead><tr><th></th>{head}</tr></thead>'
                 f"<tbody>{body}</tbody></table></div>", unsafe_allow_html=True)
@@ -1416,9 +1449,9 @@ def backtest_tab(analysed, data, max_px, strong_only, side) -> None:
     done = bt.dropna(subset=["result_r"]).sort_values("time")
     fig = go.Figure()
     fig.add_bar(x=[f"{d:%d %b}" for d in days["date"]], y=days["total_r"], name="R per day",
-                marker_color=["#26a69a" if v >= 0 else "#ef5350" for v in days["total_r"]], opacity=0.55)
+                marker_color=["#30d158" if v >= 0 else "#ff453a" for v in days["total_r"]], opacity=0.55)
     fig.add_scatter(x=[f"{d:%d %b}" for d in days["date"]], y=days["cum_r"], name="Running total",
-                    mode="lines+markers", line=dict(width=3, color="#42a5f5"))
+                    mode="lines+markers", line=dict(width=3, color="#0a84ff"))
     fig.update_layout(height=340, margin=dict(l=10, r=10, t=30, b=10), template="plotly_dark",
                       title="Result per day (bars) and running total (line), in R", yaxis_title="R",
                       legend=dict(orientation="h", y=1.12, x=1, xanchor="right"))
@@ -1486,3 +1519,20 @@ elif mode == "Stock deep dive":
         deep_dive_page()
 else:
     replay_page()
+
+
+def _wake_up() -> None:
+    """Restart the page by itself when the market opens or closes, or when live prices start streaming.
+
+    Auto refresh and the every-second live updates are switched on or off only when the whole page runs. A tab
+    opened before 9:10 (or left open overnight) would otherwise keep showing the last session until someone
+    tapped something. This small check draws nothing; it only restarts the page when needed."""
+    now_ = pd.Timestamp.now(tz=IST)
+    hours_now = now_.weekday() < 5 and dtime(9, 10) <= now_.time() <= dtime(15, 35)
+    feed_live_now = live_feed is not None and live_feed.is_live
+    if hours_now != _market_hours or (feed_live_now and not LIVE_EVERY):
+        st.rerun(scope="app")
+
+
+if mode != "Replay & backtest":
+    st.fragment(run_every=30)(_wake_up)()
