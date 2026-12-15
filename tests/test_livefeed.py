@@ -161,28 +161,6 @@ def test_live_bars_update_and_start_candles():
     assert live_bars(df, [], 5).equals(df)
 
 
-def test_live_long_bar_day_week_month():
-    from mfs.livefeed import live_long_bar
-    now = pd.Timestamp("2026-12-16 10:00", tz=IST)                                  # a Wednesday
-    ms = lambda hm: int(pd.Timestamp(f"2026-12-16 {hm}", tz=IST).timestamp() * 1000)  # noqa: E731
-    ticks = [(ms("09:15:00"), 105.0, 10), (ms("09:40:00"), 110.0, 10), (ms("09:59:00"), 104.0, 5)]
-
-    def frame(days):
-        idx = pd.DatetimeIndex([pd.Timestamp(d, tz=IST) for d in days])
-        return pd.DataFrame({"open": 100.0, "high": 106.0, "low": 99.0, "close": 101.0, "volume": 1e6}, index=idx)
-
-    day = live_long_bar(frame(["2026-12-15", "2026-12-16"]), ticks, "1d", now)       # today's candle extended
-    assert len(day) == 2 and day.iloc[-1][["high", "low", "close", "volume"]].tolist() == [110.0, 99.0, 104.0, 1e6]
-    new = live_long_bar(frame(["2026-12-14", "2026-12-15"]), ticks, "1d", now)       # today not published yet
-    assert len(new) == 3 and new.index[-1] == pd.Timestamp("2026-12-16", tz=IST)
-    assert new.iloc[-1][["open", "high", "low", "close"]].tolist() == [105.0, 110.0, 104.0, 104.0]
-    wk = live_long_bar(frame(["2026-12-07", "2026-12-14"]), ticks, "1wk", now)       # Monday = this week
-    assert len(wk) == 2 and wk.iloc[-1]["high"] == 110.0
-    mo = live_long_bar(frame(["2026-11-01", "2026-12-01"]), ticks, "1mo", now)
-    assert len(mo) == 2 and mo.iloc[-1]["close"] == 104.0
-    assert live_long_bar(frame(["2026-12-16"]), [], "1d", now).equals(frame(["2026-12-16"]))
-
-
 def test_feed_records_ticks_and_adds_stocks():
     feed = LiveFeed("tok", {"SBIN": "NSE_EQ|S"}, clock=lambda: pd.Timestamp("2026-12-14 10:00", tz=IST))
     feed.handle(response(0, {"NSE_EQ|S": ltpc(100.0, 1, 1, 99.0)}))                     # snapshot: not a tick

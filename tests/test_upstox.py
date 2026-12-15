@@ -112,98 +112,10 @@ def test_provider_selection(monkeypatch):
 
 
 def test_history_is_cached_and_only_today_refetched():
-    from datetime import timedelta
-    last_wd = pd.Timestamp.now(tz="Asia/Kolkata").normalize() - timedelta(days=1)
-    while last_wd.weekday() >= 5:
-        last_wd -= timedelta(days=1)
-
-    class Full(FakeUpstox):                              # history that reaches the last weekday
-        def _get_json(self, url, auth=True):
-            if "/intraday/" in url:
-                return super()._get_json(url, auth)
-            self.urls.append(url)
-            return {"data": {"candles": [candle((last_wd + timedelta(hours=15, minutes=25)).isoformat(), 99)]}}
-
-    p = Full()
+    p = FakeUpstox()
     p.get_bars(["SBIN", "M&M"], "5m", "5d")
     first = len(p.urls)
     p.get_bars(["SBIN", "M&M"], "5m", "5d")
     second = len(p.urls) - first
     assert first == 4 and second == 2                       # 2nd refresh: intraday only
     assert all("/intraday/" in u for u in p.urls[first:])
-
-
-def test_expected_session():
-    from mfs.providers.upstox import expected_session
-    ist = "Asia/Kolkata"
-    assert str(expected_session(pd.Timestamp("2026-12-15 04:11", tz=ist))) == "2026-12-14"   # Tue night -> Mon
-    assert str(expected_session(pd.Timestamp("2026-12-14 08:00", tz=ist))) == "2026-12-11"   # Mon early -> Fri
-    assert str(expected_session(pd.Timestamp("2026-12-14 10:00", tz=ist))) == "2026-12-14"
-    assert str(expected_session(pd.Timestamp("2026-12-13 12:00", tz=ist))) == "2026-12-11"   # Sunday -> Fri
-
-
-def test_fallback_replaces_old_session_with_newer_backup():
-    class Stale(DataProvider):
-        name = "Upstox"
-
-        def get_bars(self, symbols, interval="5m", period="5d"):
-            idx = pd.date_range("2020-01-03 15:00", periods=2, freq="5min", tz="Asia/Kolkata")
-            return {s: pd.DataFrame({"open": 1.0, "high": 1, "low": 1, "close": 1, "volume": 1}, index=idx)
-                    for s in symbols}
-
-    class Fresh(DataProvider):
-        name = "Yahoo"
-
-        def get_bars(self, symbols, interval="5m", period="5d"):
-            idx = pd.date_range(pd.Timestamp.now(tz="Asia/Kolkata").floor("5min"), periods=2, freq="5min")
-            return {s: pd.DataFrame({"open": 2.0, "high": 2, "low": 2, "close": 2, "volume": 1}, index=idx)
-                    for s in symbols if s != "OLDONLY"}
-
-    fb = FallbackProvider(Stale(), Fresh())
-    out = fb.get_bars(["SBIN", "OLDONLY"])
-    assert out["SBIN"]["open"].iloc[-1] == 2.0           # newer session from the backup
-    assert out["OLDONLY"]["open"].iloc[-1] == 1.0        # backup had nothing: keep what Upstox gave
-    assert "didn't return" in fb.last_info and fb.last_note == ""
-
-
-def test_incomplete_history_is_asked_again():
-    """If Upstox's history doesn't reach the last weekday yet (just after midnight), don't remember it."""
-    from datetime import timedelta
-    today = pd.Timestamp.now(tz="Asia/Kolkata").normalize()
-    last_wd = today - timedelta(days=1)
-    while last_wd.weekday() >= 5:
-        last_wd -= timedelta(days=1)
-
-    class Hist(FakeUpstox):
-        newest = last_wd - timedelta(days=7)
-
-        def _get_json(self, url, auth=True):
-            self.urls.append(url)
-            if "/intraday/" in url:
-                return {"data": {"candles": []}}
-            return {"data": {"candles": [candle((self.newest + timedelta(hours=15, minutes=25)).isoformat(), 99)]}}
-
-    p = Hist()
-    p._bars_for("NSE_EQ|X", "minutes", 5, 5)
-    p._bars_for("NSE_EQ|X", "minutes", 5, 5)
-    hist_urls = [u for u in p.urls if "/intraday/" not in u]
-    assert len(hist_urls) == 2                                       # short: asked once more up to today,
-    assert f"/{today:%Y-%m-%d}/" in hist_urls[1]                     # then not again for 15 minutes
-    p._hist_short = {k: (0, v[1]) for k, v in p._hist_short.items()}  # 15 minutes later
-    p._bars_for("NSE_EQ|X", "minutes", 5, 5)
-    assert len([u for u in p.urls if "/intraday/" not in u]) == 4    # asked again
-
-    class EndExclusive(Hist):                                        # Monday only when asked up to today
-        def _get_json(self, url, auth=True):
-            if "/intraday/" not in url and f"/{today:%Y-%m-%d}/" in url:
-                self.urls.append(url)
-                return {"data": {"candles": [candle((last_wd + timedelta(hours=15, minutes=25)).isoformat(), 98)]}}
-            return super()._get_json(url, auth)
-
-    df = EndExclusive()._bars_for("NSE_EQ|X", "minutes", 5, 5)
-    assert df.index[-1].date() == last_wd.date()
-    p.newest, p.urls, p._hist_short = last_wd, [], {}
-    p._bars_for("NSE_EQ|X", "minutes", 5, 5)
-    df = p._bars_for("NSE_EQ|X", "minutes", 5, 5)
-    assert sum("/intraday/" not in u for u in p.urls) == 1          # complete: remembered
-    assert df.index[-1].date() == last_wd.date()

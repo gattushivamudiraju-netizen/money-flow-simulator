@@ -72,7 +72,6 @@ class UpstoxProvider(DataProvider):
         # past sessions never change, so they are downloaded once per day and reused;
         # each refresh then only fetches today's candles (halves the Upstox requests)
         self._hist_cache: dict[tuple, pd.DataFrame] = {}
-        self._hist_short: dict[tuple, tuple[float, pd.DataFrame]] = {}   # missing the last session: retry later
 
     # ------------------------------------------------------------ http
     def _get_json(self, url: str, auth: bool = True) -> dict:
@@ -127,36 +126,11 @@ class UpstoxProvider(DataProvider):
             end = today - timedelta(days=1)
             ck = (key, unit, n, start, end)
             hist = self._hist_cache.get(ck)
-            short = self._hist_short.get(ck)
-            if hist is None and short is not None and time.time() < short[0]:
-                hist = short[1]                  # asked recently and still short: don't ask again yet
             if hist is None:
                 hist = parse_candles(self._get_json(f"{API}/{enc}/{unit}/{n}/{end:%Y-%m-%d}/{start:%Y-%m-%d}"))
-                # Remember the answer only once it reaches the last weekday asked for. Right after midnight
-                # Upstox may not have the previous session yet; caching that would hide it until the next day.
-                last_wd = end
-                while last_wd.weekday() >= 5:
-                    last_wd -= timedelta(days=1)
-                if hist.empty or hist.index[-1].tz_convert(IST).date() < last_wd:
-                    # still short: ask once more up to today (in case the end date isn't counted), all IST dates
-                    try:
-                        more = parse_candles(self._get_json(
-                            f"{API}/{enc}/{unit}/{n}/{today:%Y-%m-%d}/{start:%Y-%m-%d}"))
-                        if not more.empty:
-                            hist = more[more.index.tz_convert(IST).date < today]   # today comes from intraday
-                    except RuntimeError:
-                        raise
-                    except Exception:
-                        pass
-                if not hist.empty and hist.index[-1].tz_convert(IST).date() >= last_wd:
-                    if len(self._hist_cache) > 2000:
-                        self._hist_cache.clear()
-                    self._hist_cache[ck] = hist
-                    self._hist_short.pop(ck, None)
-                else:                            # ask again in 15 minutes (keeps within Upstox's request limits)
-                    if len(self._hist_short) > 2000:
-                        self._hist_short.clear()
-                    self._hist_short[ck] = (time.time() + 15 * 60, hist)
+                if len(self._hist_cache) > 2000:
+                    self._hist_cache.clear()
+                self._hist_cache[ck] = hist
             frames.append(hist)
         frames.append(parse_candles(self._get_json(f"{API}/intraday/{enc}/{unit}/{n}")))
         frames = [f for f in frames if not f.empty]
@@ -199,7 +173,6 @@ class FallbackProvider(DataProvider):
         self.primary, self.backup = primary, backup
         self.name = f"{primary.name} (backup: {backup.name})"
         self.last_note = ""
-        self.last_info = ""          # small grey note: the backup filled in a session
 
     def get_bars(self, symbols, interval="5m", period="5d"):
         try:
@@ -207,38 +180,10 @@ class FallbackProvider(DataProvider):
             self.last_note = ""
         except Exception as exc:
             out, self.last_note = {}, f"{self.primary.name} failed ({exc}); used {self.backup.name}"
-        # Upstox publishes the previous session's candles late (overnight its intraday endpoint is already
-        # empty for the new day), so it can still end on an older session. Ask the backup for those too.
-        latest = expected_session()
-        self.last_info = ""
         missing = [s for s in symbols if s not in out]
-        stale = [s for s in symbols if s in out and out[s].index[-1].tz_convert(IST).date() < latest]
-        if missing or stale:
+        if missing:
             try:
-                extra = self.backup.get_bars(missing + stale, interval, period)
+                out.update(self.backup.get_bars(missing, interval, period))
             except Exception:
-                extra = {}
-            newer = 0
-            for s, df in (extra or {}).items():
-                if df is None or df.empty:
-                    continue
-                if s not in out:
-                    out[s] = df
-                elif df.index[-1] > out[s].index[-1]:
-                    out[s], newer = df, newer + 1
-            if newer:
-                self.last_info = (f"{newer} stock{'s' if newer != 1 else ''}: {latest:%a %d %b} candles from "
-                                  f"{self.backup.name}, as {self.primary.name} didn't return that session")
+                pass
         return out
-
-
-def expected_session(now: pd.Timestamp | None = None) -> date:
-    """The newest trading session that should have candles by now: today from 9:15 IST on a weekday,
-    otherwise the weekday before (exchange holidays aren't known here)."""
-    now = (now or pd.Timestamp.now(tz=IST)).tz_convert(IST)
-    d = now.date()
-    if now.weekday() >= 5 or now.hour * 60 + now.minute < 9 * 60 + 15:
-        d -= timedelta(days=1)
-    while d.weekday() >= 5:
-        d -= timedelta(days=1)
-    return d

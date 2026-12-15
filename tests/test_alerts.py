@@ -149,32 +149,3 @@ def test_alert_message_is_safe_html():
     a["reasons"] = "VWAP loss + outflow <test>"
     msg = format_alert(a, AlertConfig())
     assert "M&amp;M" in msg and "&lt;test&gt;" in msg and "<b>SELL" in msg
-
-
-def test_scan_skips_a_bad_stock(monkeypatch):
-    """One stock with broken candles is skipped; the others are still scanned."""
-    import numpy as np
-    import pandas as pd
-
-    import alerts
-    from mfs.alerting import AlertConfig
-
-    idx = pd.date_range("2026-12-15 09:15", periods=60, freq="5min", tz="Asia/Kolkata")
-    c = 100 + np.random.default_rng(3).normal(0, 1, len(idx)).cumsum()
-    good = pd.DataFrame({"open": c, "high": c + 1, "low": c - 1, "close": c, "volume": 1e5}, index=idx)
-    bad = good.copy()
-    bad["close"] = "x"                                   # nonsense values
-
-    class Fake:
-        name = "fake"
-        last_note = ""
-
-        def get_bars(self, symbols, interval="5m", period="5d"):
-            return {"BAD": bad, "GOOD": good}
-
-    seen = []
-    real = alerts.add_indicators
-    monkeypatch.setattr(alerts, "get_provider", lambda name="auto": Fake())
-    monkeypatch.setattr(alerts, "add_indicators", lambda df: seen.append(len(df)) or real(df))
-    alerts.scan(AlertConfig.from_env(), pd.Timestamp("2026-12-15 15:00", tz="Asia/Kolkata"))
-    assert seen                                         # GOOD was analysed although BAD failed

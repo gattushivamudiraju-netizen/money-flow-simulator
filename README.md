@@ -11,7 +11,7 @@ Data comes from Yahoo Finance (free, no key, quotes may be delayed), or from Ups
 | Mode | What it shows |
 |---|---|
 | **Live money flow** | A heatmap of the watchlist (size = turnover, colour = accumulation/distribution score), net flow by sector, stocks ranked by net money flow, and a "big print" tape of unusually large volume bars. Auto-refreshes. |
-| **Stock deep dive** | A candlestick chart with VWAP, order-block zones, big buy/sell markers, volume, and cumulative money flow. Includes tables of order blocks and big prints. The candle picker above the chart also offers **Day**, **Week** and **Month** candles (1, 5 and 10 years of history from Yahoo); on these, VWAP and the BUY/SELL signals are left out because they are built for one trading day. |
+| **Stock deep dive** | A candlestick chart with VWAP, order-block zones, big buy/sell markers, volume, and cumulative money flow. Includes tables of order blocks and big prints. |
 | **Replay & backtest** | Steps through any loaded session bar by bar (play, pause, step) with no look-ahead. Backtests an order-block retest strategy on one stock or the whole watchlist, with win rate, R multiples, profit factor and an equity curve. |
 
 ## What the signals mean
@@ -120,7 +120,7 @@ Run the tests with `pytest -q`.
 
 ## Using Upstox data (recommended once your account is active)
 
-The project switches from Yahoo to **Upstox** automatically when an Upstox **Analytics Token** is set. Yahoo stays as a backup for any stock Upstox doesn't return, and for any stock whose Upstox candles don't include the latest session yet (a small grey note says when that happens).
+The project switches from Yahoo to **Upstox** automatically when an Upstox **Analytics Token** is set. Yahoo stays as a backup for any stock Upstox doesn't return.
 
 - The Analytics Token is free, read-only (it **cannot place orders**) and valid for 1 year.
 - Generate it at account.upstox.com/developer/apps → **Analytics** tab. Only one token is active per account; generating a new one revokes the old one.
