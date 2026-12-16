@@ -59,16 +59,20 @@ html,body{margin:0;background:transparent;color:#f5f5f7;font-family:-apple-syste
 
 # ---------------------------------------------------------------- 🏁 sector race
 _RACE = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>__CSS__
-#top{display:flex;align-items:center;gap:10px;padding:4px 2px 8px}
-#clock{font-size:26px;font-weight:800;min-width:78px}
-#net{font-size:13px;opacity:.85}
-#slider{flex:1;accent-color:#30d158}
+#top{display:flex;align-items:center;gap:10px;padding:8px 10px;margin-bottom:8px;background:#1c1c1e;
+  border:1px solid rgba(84,84,88,.35);border-radius:14px;flex-wrap:wrap}
+#clock{font-size:24px;font-weight:700;letter-spacing:-.02em;min-width:72px;font-variant-numeric:tabular-nums}
+#net{font-size:13px;color:rgba(235,235,245,.75);font-variant-numeric:tabular-nums}
+#slider{flex:1;min-width:120px;accent-color:#0a84ff}
 #stage{position:relative;height:__H__px}
 .row{position:absolute;left:0;right:0;height:30px;transition:transform .45s ease}
-.name{position:absolute;top:6px;font-size:13px;font-weight:700;white-space:nowrap}
-.bar{position:absolute;top:4px;height:22px;border-radius:5px;transition:width .35s linear,left .35s linear}
-.val{position:absolute;top:6px;font-size:12px;font-weight:700;white-space:nowrap;transition:left .35s linear}
-#zero{position:absolute;top:0;bottom:0;width:1px;background:rgba(255,255,255,.35)}
+.name{position:absolute;top:7px;font-size:13px;font-weight:600;white-space:nowrap;color:rgba(235,235,245,.85);
+  overflow:hidden;text-overflow:ellipsis}
+.bar{position:absolute;top:5px;height:20px;border-radius:6px;transition:width .35s linear,left .35s linear;
+  box-shadow:0 1px 6px rgba(0,0,0,.35)}
+.val{position:absolute;top:7px;font-size:12px;font-weight:700;white-space:nowrap;transition:left .35s linear;
+  font-variant-numeric:tabular-nums}
+#zero{position:absolute;top:0;bottom:0;width:0;border-left:1px dashed rgba(235,235,245,.3)}
 </style></head><body>
 <div id="top"><button class="btn" id="play">⏸ Pause</button><div id="clock">09:15</div>
 <input id="slider" type="range" min="0" value="0"><div id="net"></div>
