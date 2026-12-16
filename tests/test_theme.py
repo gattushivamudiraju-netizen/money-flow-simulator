@@ -25,3 +25,17 @@ def test_theme_pieces():
     import plotly.io as pio
     assert "apple" in pio.templates.default
     assert "@media (max-width: 768px)" in APP_CSS and "-apple-system" in APP_CSS
+
+
+def test_phone_keeps_room_for_the_price_axis():
+    fig = go.Figure(layout=dict(height=720, margin=dict(l=8, r=86)))
+    small = fit_figure(fig, True)
+    assert small.layout.margin.l == 4 and 40 <= small.layout.margin.r <= 74      # tags on the right stay visible
+    assert fit_figure(go.Figure(layout=dict(height=400)), True).layout.margin.r == 4
+
+
+def test_template_has_quiet_axes():
+    register_plotly()
+    import plotly.io as pio
+    t = pio.templates["apple"].layout
+    assert t.xaxis.showgrid is False and t.yaxis.zeroline is False and t.xaxis.showspikes is True

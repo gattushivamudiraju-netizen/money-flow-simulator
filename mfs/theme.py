@@ -118,19 +118,41 @@ h4,h5{font-weight:600 !important;letter-spacing:-.01em !important}
 </style>"""
 
 
+# Chart colours. Candles and tiles use the bright dark-mode green / red; text that sits on a coloured tile
+# uses the deeper shades so white letters stay readable.
+GREEN_DEEP, RED_DEEP = "#248a3d", "#d70015"
+GRID = "rgba(84,84,88,.22)"
+SPIKE = "rgba(235,235,245,.35)"
+
+
+def rgba(hex_color: str, alpha: float) -> str:
+    """'#30d158', .3 -> 'rgba(48,209,88,0.3)'."""
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
 def _template() -> go.layout.Template:
     t = go.layout.Template()
-    axis = dict(gridcolor="rgba(84,84,88,.28)", zerolinecolor="rgba(84,84,88,.5)", linecolor="rgba(84,84,88,.5)",
-                tickfont=dict(color="rgba(235,235,245,.6)", size=11), title_font=dict(color="rgba(235,235,245,.6)"))
+    tick = dict(color=LABEL2, size=11, family=FONT)
+    # quiet axes: faint horizontal guide lines only, no box, no vertical grid
+    xaxis = dict(showgrid=False, zeroline=False, showline=False, ticks="", tickfont=tick,
+                 title_font=dict(color=LABEL2, size=11), automargin=True,
+                 showspikes=True, spikemode="across", spikesnap="cursor", spikethickness=1,
+                 spikedash="solid", spikecolor=SPIKE)
+    yaxis = dict(gridcolor=GRID, gridwidth=1, zeroline=False, showline=False, ticks="", tickfont=tick,
+                 title_font=dict(color=LABEL2, size=11), automargin=True, nticks=6)
     t.layout = go.Layout(
         font=dict(family=FONT, color=LABEL, size=12),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         colorway=[BLUE, GREEN, ORANGE, "#bf5af2", "#64d2ff", RED, YELLOW, "#ff375f"],
-        xaxis=axis, yaxis=axis,
-        hoverlabel=dict(bgcolor="rgba(44,44,46,.96)", bordercolor="rgba(84,84,88,.6)",
-                        font=dict(family=FONT, color=LABEL, size=12)),
-        legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(color="rgba(235,235,245,.75)", size=11)),
-        title=dict(font=dict(family=FONT, size=15, color=LABEL)),
+        xaxis=xaxis, yaxis=yaxis, separators=".,", bargap=0.18, hoverdistance=30, spikedistance=-1,
+        hoverlabel=dict(bgcolor="rgba(28,28,30,.97)", bordercolor="rgba(120,120,128,.5)",
+                        font=dict(family=FONT, color=LABEL, size=12), align="left"),
+        legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(color="rgba(235,235,245,.8)", size=11),
+                    itemsizing="constant"),
+        title=dict(font=dict(family=FONT, size=15, color=LABEL), x=0.01, xanchor="left"),
+        modebar=dict(bgcolor="rgba(0,0,0,0)", color=LABEL3, activecolor=LABEL),
     )
     return t
 
@@ -166,6 +188,10 @@ def fit_figure(fig: go.Figure, mobile: bool) -> go.Figure:
     h = fig.layout.height
     if h:
         fig.update_layout(height=int(max(260, min(h, h * 0.72 if h > 600 else h * 0.85))))
-    fig.update_layout(dragmode=False, font=dict(size=10), margin=dict(l=4, r=4),
-                      legend=dict(font=dict(size=9)))
+    right = fig.layout.margin.r
+    right = 4 if right is None else int(min(right, 74))     # a price axis on the right keeps its room
+    fig.update_layout(dragmode=False, font=dict(size=10), margin=dict(l=4, r=right),
+                      legend=dict(font=dict(size=9)), hoverlabel=dict(font=dict(size=11)))
+    fig.update_xaxes(tickfont=dict(size=9))
+    fig.update_yaxes(tickfont=dict(size=9))
     return fig

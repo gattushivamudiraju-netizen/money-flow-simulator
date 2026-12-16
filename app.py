@@ -32,7 +32,7 @@ from mfs.visuals import sector_race_frames, sector_race_html, ticker_html, ticke
 from mfs.calls import (ENTRY_STATES, can_reach, compare_targets, day_range, entry_state, READY_MAX_AGE_MIN, READY_MAX_MOVE_R, READY_MIN_MOVE_R, backtest_by_day,
                        backtest_calls, backtest_stats, build_calls, scorecard)
 from mfs.news import NewsFeed, age_text
-from mfs.theme import APP_CSS, fit_figure, is_mobile, register_plotly
+from mfs.theme import APP_CSS, GREEN_DEEP, RED_DEEP, fit_figure, is_mobile, register_plotly, rgba
 
 config.load_env()
 st.set_page_config(page_title="Money Flow Simulator", page_icon="📈", layout="wide",
@@ -58,7 +58,11 @@ OHLCV = ["open", "high", "low", "close", "volume"]
 # ---------------------------------------------------------------- helpers
 def show_fig(fig, key: str | None = None) -> None:
     fig = fit_figure(fig, MOBILE)
-    cfg = {"displaylogo": False, "displayModeBar": not MOBILE, "scrollZoom": False, "responsive": True}
+    # a zoom or pan stays put while live prices redraw the chart; a new stock or interval starts fresh
+    title = getattr(getattr(fig.layout, "title", None), "text", None) or ""
+    fig.update_layout(uirevision=f"{key}|{title}")
+    cfg = {"displaylogo": False, "displayModeBar": not MOBILE, "scrollZoom": False, "responsive": True,
+           "modeBarButtonsToRemove": ["select2d", "lasso2d", "autoScale2d", "toggleSpikelines"]}
     try:
         st.plotly_chart(fig, width="stretch", key=key, config=cfg)
     except Exception:
@@ -134,16 +138,29 @@ def load(symbols, interval, period) -> dict[str, pd.DataFrame]:
 
 
 # ---------------------------------------------------------------- chart
+def _tag(fig, y: float, text: str, color: str, row: int, solid: bool = False) -> None:
+    """A small price tag on the price axis, like trading apps: filled for the latest price, outlined for
+    entry, stop and targets. Tags sit beside the chart, so they never hide the newest candles."""
+    fig.add_annotation(
+        xref="x domain" if row == 1 else f"x{row} domain", yref="y" if row == 1 else f"y{row}",
+        x=1.0, y=y, text=text, showarrow=False, xanchor="left", yanchor="middle", xshift=3,
+        align="left", borderpad=2, borderwidth=1,
+        font=dict(color="#000000" if solid else color, size=10),
+        bgcolor=color if solid else "rgba(13,13,15,.92)", bordercolor=color,
+    )
+
+
 def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: int = 720,
                 signals: pd.DataFrame | None = None) -> go.Figure:
     x = ind.index.tz_convert(IST).tz_localize(None)
-    fig = make_subplots(
-        rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.035, row_heights=[0.6, 0.18, 0.22],
-        subplot_titles=(title, "Volume  (gold = big print)", "Cumulative money flow, ₹ Cr (resets each session)"),
-    )
-    fig.add_trace(go.Candlestick(x=x, open=ind["open"], high=ind["high"], low=ind["low"], close=ind["close"],
-                                 name="Price", increasing_line_color=GREEN, decreasing_line_color=RED), 1, 1)
-    fig.add_trace(go.Scatter(x=x, y=ind["vwap"], name="VWAP", line=dict(color=GOLD, width=1.4)), 1, 1)
+    fig = make_subplots(rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.045, row_heights=[0.62, 0.16, 0.22])
+    fig.add_trace(go.Candlestick(
+        x=x, open=ind["open"], high=ind["high"], low=ind["low"], close=ind["close"], name="Price",
+        increasing=dict(line=dict(color=GREEN, width=1), fillcolor=GREEN),
+        decreasing=dict(line=dict(color=RED, width=1), fillcolor=RED),
+        whiskerwidth=0, yhoverformat=",.2f", showlegend=False), 1, 1)
+    fig.add_trace(go.Scatter(x=x, y=ind["vwap"], name="VWAP", line=dict(color=GOLD, width=1.6),
+                             hovertemplate="₹%{y:,.2f}"), 1, 1)
 
     bp = ind[ind["big_print"]]
     if len(bp):
@@ -154,18 +171,17 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
                 continue
             fig.add_trace(go.Scatter(
                 x=sub.index.tz_convert(IST).tz_localize(None), y=sub["close"], mode="markers", name=label,
-                marker=dict(symbol="diamond", color=color, size=np.clip(sub["rvol"] * 1.5, 6, 14),
-                            line=dict(width=1, color=GOLD)),
+                marker=dict(symbol="diamond", color=color, size=np.clip(sub["rvol"] * 1.5, 7, 14),
+                            line=dict(width=1.2, color=GOLD)),
                 customdata=np.c_[sub["rvol"], sub["turnover"] / CRORE],
-                hovertemplate="%{x}<br>RVOL %{customdata[0]:.1f}x<br>Value ₹%{customdata[1]:.2f} Cr<extra>"
-                              + label + "</extra>",
+                hovertemplate="RVOL %{customdata[0]:.1f}x · ₹%{customdata[1]:.2f} Cr",
             ), 1, 1)
 
     if signals is not None and not signals.empty:
         sig = signals[signals["time"].isin(ind.index)]
-        pad = (ind["high"].max() - ind["low"].min()) * 0.025 or 0.5
-        for side, color, symbol, pos in [("BUY", "#30d158", "triangle-up", "bottom center"),
-                                         ("SELL", "#ff453a", "triangle-down", "top center")]:
+        pad = (ind["high"].max() - ind["low"].min()) * 0.03 or 0.5
+        for side, color, symbol, pos in [("BUY", GREEN, "triangle-up", "bottom center"),
+                                         ("SELL", RED, "triangle-down", "top center")]:
             s = sig[sig["side"] == side]
             if s.empty:
                 continue
@@ -176,28 +192,28 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
                 x=pd.DatetimeIndex(s["time"]).tz_convert(IST).tz_localize(None), y=y.to_numpy(),
                 mode="markers+text", name=f"{side} signal",
                 text=[f"<b>{side}{'+' if st_ else ''}</b>" for st_ in strong], textposition=pos,
-                textfont=dict(color=color, size=12),
-                marker=dict(symbol=symbol, color=color, size=np.where(strong, 20, 15),
-                            line=dict(width=1.5, color="white")),
+                textfont=dict(color=color, size=11),
+                marker=dict(symbol=symbol, color=color, size=np.where(strong, 18, 14),
+                            line=dict(width=1.5, color="#000000")),
                 customdata=np.c_[s["price"].to_numpy(), s["reasons"].to_numpy(), s["strength"].to_numpy()],
-                hovertemplate="%{x}<br>₹%{customdata[0]:.2f}<br>%{customdata[1]}<br>%{customdata[2]}"
-                              f"<extra>{side}</extra>",
+                hovertemplate="₹%{customdata[0]:,.2f} · %{customdata[2]}<br>%{customdata[1]}",
             ), 1, 1)
 
     x_first, x_last = x[0], x[-1]
+    plan = None
     if signals is not None and not signals.empty and "entry" in signals.columns:
         shown_sig = signals[signals["time"].isin(ind.index)]
         if not shown_sig.empty:
-            p = shown_sig.iloc[-1]
-            x0 = naive(p["time"])
-            for level, label, color, dash in [(p["target2"], "T2", "#30d158", "dot"),
-                                              (p["target1"], "T1", "#7ee89a", "dot"),
-                                              (p["entry"], "Entry", "#ffffff", "dash"),
-                                              (p["stop"], "SL", "#ff453a", "dash")]:
-                fig.add_shape(type="line", x0=x0, x1=x_last, y0=level, y1=level, row=1, col=1,
-                              line=dict(color=color, width=1.4, dash=dash))
-                fig.add_annotation(x=x_last, y=level, text=f"{label} ₹{level:,.2f}", showarrow=False,
-                                   xanchor="left", font=dict(color=color, size=11), row=1, col=1)
+            plan = shown_sig.iloc[-1]
+    if plan is not None:
+        x0 = naive(plan["time"])
+        for level, label, color, dash in [(plan["target2"], "T2", GREEN, "dot"),
+                                          (plan["target1"], "T1", "#7ee89a", "dot"),
+                                          (plan["entry"], "Entry", "#f5f5f7", "dash"),
+                                          (plan["stop"], "SL", RED, "dash")]:
+            fig.add_shape(type="line", x0=x0, x1=x_last, y0=level, y1=level, row=1, col=1,
+                          line=dict(color=color, width=1.2, dash=dash))
+            _tag(fig, level, f"{label} {level:,.2f}", color, 1)
     clip = naive(clip_start) if clip_start is not None else x_first
     for b in blocks:
         x0 = max(naive(b.start), clip)
@@ -205,30 +221,53 @@ def price_chart(ind: pd.DataFrame, blocks, title: str, clip_start=None, height: 
         if x1 < x_first:
             continue
         base = (48, 209, 88) if b.kind == "bullish" else (255, 69, 58)
-        alpha = 0.10 if b.status == "invalidated" else (0.18 if b.status == "mitigated" else 0.30)
+        alpha = 0.07 if b.status == "invalidated" else (0.13 if b.status == "mitigated" else 0.20)
         fig.add_shape(type="rect", x0=x0, x1=x1, y0=b.bottom, y1=b.top, layer="below",
                       fillcolor=f"rgba({base[0]},{base[1]},{base[2]},{alpha})",
-                      line=dict(width=1, color=f"rgba({base[0]},{base[1]},{base[2]},0.8)",
+                      line=dict(width=1, color=f"rgba({base[0]},{base[1]},{base[2]},0.55)",
                                 dash="dot" if b.status != "fresh" else "solid"),
                       row=1, col=1)
 
-    vol_colors = np.where(ind["big_print"], GOLD, np.where(ind["close"] >= ind["open"], GREEN, RED))
-    fig.add_trace(go.Bar(x=x, y=ind["volume"], marker_color=vol_colors, name="Volume", showlegend=False), 2, 1)
+    # latest price: a thin line across the chart and a filled tag on the price axis
+    last_close, last_open = float(ind["close"].iloc[-1]), float(ind["open"].iloc[-1])
+    prev_close = float(ind["close"].iloc[-2]) if len(ind) > 1 else last_open
+    last_col = GREEN if last_close >= prev_close else RED
+    fig.add_hline(y=last_close, line=dict(color=rgba(last_col, 0.55), width=1, dash="dot"), row=1, col=1)
+    _tag(fig, last_close, f"{last_close:,.2f}", last_col, 1, solid=True)
+
+    up = (ind["close"] >= ind["open"]).to_numpy()
+    vol_colors = np.where(ind["big_print"], GOLD, np.where(up, rgba(GREEN, 0.55), rgba(RED, 0.55)))
+    fig.add_trace(go.Bar(x=x, y=ind["volume"], marker=dict(color=vol_colors, line=dict(width=0)), name="Volume",
+                         showlegend=False, hovertemplate="%{y:,.0f}"), 2, 1)
     flow = ind["cum_flow"] / CRORE
-    fig.add_trace(go.Scatter(x=x, y=flow, name="Cum. flow", fill="tozeroy",
-                             line=dict(color=GREEN if flow.iloc[-1] >= 0 else RED, width=1.5)), 3, 1)
+    flow_col = GREEN if flow.iloc[-1] >= 0 else RED
+    fig.add_trace(go.Scatter(x=x, y=flow, name="Money flow", fill="tozeroy", fillcolor=rgba(flow_col, 0.16),
+                             line=dict(color=flow_col, width=1.8), showlegend=False,
+                             hovertemplate="₹%{y:,.2f} Cr"), 3, 1)
+    fig.add_hline(y=0, line=dict(color="rgba(235,235,245,.25)", width=1), row=3, col=1)
 
     lo, hi = float(ind["low"].min()), float(ind["high"].max())
-    if signals is not None and not signals.empty and "entry" in signals.columns:
-        shown_sig = signals[signals["time"].isin(ind.index)]
-        if not shown_sig.empty:
-            p = shown_sig.iloc[-1]
-            lo, hi = min(lo, p["stop"], p["target2"]), max(hi, p["stop"], p["target2"])
+    if plan is not None:
+        lo, hi = min(lo, plan["stop"], plan["target2"]), max(hi, plan["stop"], plan["target2"])
     span_pad = (hi - lo) * 0.08 or hi * 0.01
     fig.update_yaxes(range=[lo - span_pad, hi + span_pad], row=1, col=1)
-    fig.update_layout(height=height, margin=dict(l=10, r=10, t=40, b=10), hovermode="x unified",
-                      legend=dict(orientation="h", yanchor="bottom", y=1.02, x=0))
-    fig.update_xaxes(rangeslider_visible=False,
+
+    # small grey captions at the top-left of each panel
+    for row, text in [(2, "Volume · gold = big print"), (3, "Money flow today, ₹ Cr")]:
+        fig.add_annotation(xref=f"x{row} domain", yref=f"y{row} domain", x=0, y=1, xanchor="left",
+                           yanchor="bottom", yshift=1, showarrow=False, text=text,
+                           font=dict(size=11, color="rgba(235,235,245,.6)"))
+    fig.update_layout(
+        height=height, margin=dict(l=8, r=86, t=64, b=8), hovermode="x unified",
+        title=dict(text=f"<b>{htmllib.escape(title)}</b>", y=0.985, yanchor="top", font=dict(size=15)),
+        legend=dict(orientation="h", yanchor="bottom", y=1.005, x=0, xanchor="left"),
+    )
+    fig.update_yaxes(side="right", tickformat=",.2f", row=1, col=1)
+    fig.update_yaxes(side="right", tickformat="~s", nticks=3, row=2, col=1)
+    fig.update_yaxes(side="right", tickformat=",.0f", nticks=4, row=3, col=1)
+    fig.update_xaxes(rangeslider_visible=False, hoverformat="%a %d %b · %H:%M",
+                     tickformatstops=[dict(dtickrange=[None, 86_400_000], value="%H:%M"),
+                                      dict(dtickrange=[86_400_000, None], value="%d %b")],
                      rangebreaks=[dict(bounds=["sat", "mon"]), dict(bounds=[15.5, 9.25], pattern="hour")])
     return fig
 
@@ -432,14 +471,25 @@ def heatmap(tbl: pd.DataFrame) -> go.Figure:
 
     fig = go.Figure(go.Treemap(
         ids=ids, labels=labels, parents=parents, values=values, branchvalues="total",
-        text=texts, customdata=hovers,
-        texttemplate="<b>%{label}</b><br>%{text}",
+        text=texts, customdata=hovers, maxdepth=3,
+        texttemplate="<b>%{label}</b><br>%{text}", textposition="middle center",
+        textfont=dict(color="#ffffff", size=13), insidetextfont=dict(color="#ffffff"),
+        outsidetextfont=dict(color="rgba(235,235,245,.85)", size=12),
         hovertemplate="<b>%{label}</b><br>%{customdata}<extra></extra>",
-        marker=dict(colors=colors, colorscale=[[0, RED], [0.5, "#2c2c2e"], [1, GREEN]], cmin=-100, cmax=100,
-                    cmid=0, showscale=True, colorbar=dict(title="Score")),
+        tiling=dict(pad=2, packing="squarify"),
+        pathbar=dict(visible=True, thickness=22, textfont=dict(size=12)),
+        marker=dict(colors=colors, cmin=-100, cmax=100, cmid=0, pad=dict(t=22, l=3, r=3, b=3),
+                    line=dict(color="#000000", width=1.5), cornerradius=6,
+                    # deep ends so white letters stay readable, a calm grey in the middle
+                    colorscale=[[0, RED_DEEP], [0.3, "#8e1f1a"], [0.5, "#3a3a3c"], [0.7, "#1d6b33"],
+                                [1, GREEN_DEEP]],
+                    showscale=not MOBILE,
+                    colorbar=dict(title=dict(text="Score", side="top", font=dict(size=11)), thickness=8, len=0.7,
+                                  outlinewidth=0, tickvals=[-100, -50, 0, 50, 100],
+                                  ticktext=["−100 sold", "−50", "0", "+50", "+100 bought"],
+                                  tickfont=dict(size=10, color="rgba(235,235,245,.6)"), x=1.0, xpad=6)),
     ))
-    fig.update_layout(height=520, margin=dict(l=0, r=0, t=30, b=0),
-                      title="Money-flow heatmap (size = turnover, colour = score, ▲▼ = latest signal)")
+    fig.update_layout(height=560, margin=dict(l=0, r=0, t=4, b=0), uniformtext=dict(minsize=9, mode="hide"))
     return fig
 
 
@@ -1024,9 +1074,16 @@ def stock_replay() -> None:
         k[5].metric("Max drawdown", f"{stats['max_drawdown_r']:.1f} R")
         if not trades.empty:
             eq = equity_curve(trades)
-            fig = go.Figure(go.Scatter(x=eq.index.tz_convert(IST).tz_localize(None), y=eq.values,
-                                       mode="lines+markers", line=dict(color=GREEN if eq.iloc[-1] >= 0 else RED)))
-            fig.update_layout(height=300, margin=dict(l=10, r=10, t=30, b=10), title="Equity curve (R)")
+            eq_col = GREEN if eq.iloc[-1] >= 0 else RED
+            fig = go.Figure(go.Scatter(
+                x=eq.index.tz_convert(IST).tz_localize(None), y=eq.values, mode="lines+markers", name="Total R",
+                line=dict(color=eq_col, width=2.4, shape="hv"), marker=dict(size=5, color=eq_col),
+                fill="tozeroy", fillcolor=rgba(eq_col, 0.14), hovertemplate="%{x|%d %b %H:%M}<br><b>%{y:+.1f} R</b>"
+                                                                            "<extra></extra>"))
+            fig.add_hline(y=0, line=dict(color="rgba(235,235,245,.3)", width=1, dash="dot"))
+            fig.update_layout(height=320, margin=dict(l=8, r=8, t=44, b=8), hovermode="x",
+                              title="<b>Running total</b>, in R")
+            fig.update_yaxes(ticksuffix=" R", tickformat="+.0f")
             show_fig(fig, "equity")
             tv = trades.sort_values("entry_time", ascending=False).copy()
             for col in ["ob_time", "entry_time", "exit_time"]:
@@ -1448,13 +1505,20 @@ def backtest_tab(analysed, data, max_px, strong_only, side) -> None:
 
     done = bt.dropna(subset=["result_r"]).sort_values("time")
     fig = go.Figure()
-    fig.add_bar(x=[f"{d:%d %b}" for d in days["date"]], y=days["total_r"], name="R per day",
-                marker_color=["#30d158" if v >= 0 else "#ff453a" for v in days["total_r"]], opacity=0.55)
-    fig.add_scatter(x=[f"{d:%d %b}" for d in days["date"]], y=days["cum_r"], name="Running total",
-                    mode="lines+markers", line=dict(width=3, color="#0a84ff"))
-    fig.update_layout(height=340, margin=dict(l=10, r=10, t=30, b=10), template="plotly_dark",
-                      title="Result per day (bars) and running total (line), in R", yaxis_title="R",
-                      legend=dict(orientation="h", y=1.12, x=1, xanchor="right"))
+    day_x = [f"{d:%d %b}" for d in days["date"]]
+    fig.add_bar(x=day_x, y=days["total_r"], name="R per day",
+                marker=dict(color=[rgba(GREEN if v >= 0 else RED, 0.7) for v in days["total_r"]],
+                            line=dict(width=0), cornerradius=4),
+                hovertemplate="%{y:+.1f} R")
+    fig.add_scatter(x=day_x, y=days["cum_r"], name="Running total", mode="lines+markers",
+                    line=dict(width=2.6, color="#0a84ff", shape="spline", smoothing=0.4),
+                    marker=dict(size=6, color="#0a84ff", line=dict(width=1.5, color="#000000")),
+                    hovertemplate="%{y:+.1f} R")
+    fig.add_hline(y=0, line=dict(color="rgba(235,235,245,.3)", width=1))
+    fig.update_layout(height=360, margin=dict(l=8, r=8, t=64, b=8), hovermode="x unified",
+                      title="<b>Result per day</b> (bars) and running total (line), in R",
+                      legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0, xanchor="left"))
+    fig.update_yaxes(ticksuffix=" R", tickformat="+.0f")
     show_fig(fig, "bt_equity")
 
     a, b = st.columns([3, 2])
